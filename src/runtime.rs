@@ -20,9 +20,10 @@
 //   from the cell *behind* the mouth (`pos + opposite(FACING)`);
 // * `TravelManager.java:62-79,151-159` — a 2,000 ms re-entry guard after a
 //   travel ends;
-// * `ServerConfig.java` — the default `entityListMode = BLACKLIST` with
-//   `minecraft:wither` and `minecraft:ender_dragon`, so every other living
-//   entity rides;
+// * `ServerConfig.java` — `entityListMode` (default `BLACKLIST`) picks who may
+//   travel: `TAG_ONLY` reads only `traveller_entities`, `WHITELIST` only its
+//   own list, `BLACKLIST` refuses its list, `TAG_WITH_BLACKLIST` takes the tag
+//   minus the blacklist; the defaults are the jar's;
 // * `TravelManager.java:63` — a spectator never travels;
 // * `HyperEntranceBlockEntity.tick` — a traveller holding sneak is not pulled.
 
@@ -48,20 +49,9 @@ pub fn travel_speed(rpm: f32) -> f64 {
     0.4333 * (rpm / f64::from(NEEDED_SPEED)).min(1.0) + rpm / 240.0
 }
 
-/// The jar's default traveller list (`ServerConfig`, `entityListMode = BLACKLIST`): every
-/// living kind travels except these two.
-pub const BLACKLISTED_TRAVELLERS: [&str; 2] = ["minecraft:wither", "minecraft:ender_dragon"];
-
 /// Server ticks between two searches of a level's entity list for travellers that are not
 /// players.
 pub const ENTITY_SWEEP_TICKS: i64 = 10;
-
-/// Whether a living entity of `kind` may travel: the jar's default `BLACKLIST` mode refuses
-/// the two kinds it names and lets every other kind ride, and a spectator never rides
-/// (`ServerConfig.canEntityTravel`, `TravelManager`'s spectator check).
-pub fn may_travel(kind: &str, spectator: bool, blacklist: &[&str]) -> bool {
-    !spectator && !blacklist.contains(&kind)
-}
 
 /// Whether an entrance may pull a traveller this tick: past the re-entry guard and not
 /// holding sneak (`HyperEntranceBlockEntity`'s `isShiftKeyDown` refusal; its `LOCKED` state
@@ -82,6 +72,188 @@ pub fn feet_cell(pos: [f64; 3]) -> [i32; 3] {
         pos[1].floor() as i32,
         pos[2].floor() as i32,
     ]
+}
+
+/// The `traveller_entities` entity-type tag (`TravelConstants.TRAVELLER_ENTITIES`):
+/// the jar's non-blacklist entity-list modes read it.
+pub const TRAVELLER_TAG: &str = "create_hypertube:traveller_entities";
+
+/// The jar's entity-list modes (`ServerConfig.EntityListMode`): which list decides
+/// whether a living entity may travel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntityListMode {
+    /// Only entities in `traveller_entities`.
+    TagOnly,
+    /// Only entities in the whitelist; the tag is ignored.
+    Whitelist,
+    /// Every entity but the blacklist's.
+    Blacklist,
+    /// Entities in `traveller_entities` and not in the blacklist.
+    TagWithBlacklist,
+}
+
+/// The four entity-list modes, in the jar's enum order.
+const MODES: [EntityListMode; 4] = [
+    EntityListMode::TagOnly,
+    EntityListMode::Whitelist,
+    EntityListMode::Blacklist,
+    EntityListMode::TagWithBlacklist,
+];
+
+impl EntityListMode {
+    /// The mode's name, as the config file spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            EntityListMode::TagOnly => "TAG_ONLY",
+            EntityListMode::Whitelist => "WHITELIST",
+            EntityListMode::Blacklist => "BLACKLIST",
+            EntityListMode::TagWithBlacklist => "TAG_WITH_BLACKLIST",
+        }
+    }
+
+    /// The mode a config value names, in any case; `None` for anything else.
+    pub fn from_name(name: &str) -> Option<EntityListMode> {
+        let name = name.trim();
+        MODES
+            .iter()
+            .copied()
+            .find(|mode| mode.name().eq_ignore_ascii_case(name))
+    }
+}
+
+/// The entity-list half of the jar's `ServerConfig`, with its defaults.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntityListConfig {
+    /// Which list decides.
+    pub mode: EntityListMode,
+    /// The kinds `WHITELIST` lets ride.
+    pub whitelist: Vec<String>,
+    /// The kinds `BLACKLIST` and `TAG_WITH_BLACKLIST` refuse.
+    pub blacklist: Vec<String>,
+}
+
+impl Default for EntityListConfig {
+    fn default() -> Self {
+        EntityListConfig {
+            mode: EntityListMode::Blacklist,
+            whitelist: own(&[
+                "minecraft:player",
+                "minecraft:villager",
+                "minecraft:wandering_trader",
+                "create:package",
+            ]),
+            blacklist: own(&["minecraft:wither", "minecraft:ender_dragon"]),
+        }
+    }
+}
+
+/// A list of registry ids as owned strings.
+fn own(names: &[&str]) -> Vec<String> {
+    names.iter().copied().map(str::to_owned).collect()
+}
+
+/// Whether a living entity of `kind` may travel under `config`, given whether it
+/// is in [`TRAVELLER_TAG`]: the jar's `ServerConfig.canEntityTravel` switch. A
+/// spectator never travels.
+pub fn may_travel_with(
+    config: &EntityListConfig,
+    kind: &str,
+    in_tag: bool,
+    spectator: bool,
+) -> bool {
+    if spectator {
+        return false;
+    }
+    let listed = |list: &[String]| list.iter().any(|entry| entry.as_str() == kind);
+    match config.mode {
+        EntityListMode::TagOnly => in_tag,
+        EntityListMode::Whitelist => listed(&config.whitelist),
+        EntityListMode::Blacklist => !listed(&config.blacklist),
+        EntityListMode::TagWithBlacklist => in_tag && !listed(&config.blacklist),
+    }
+}
+
+/// The config text written when the file is absent, in the jar's key names.
+pub fn format_entity_list(config: &EntityListConfig) -> String {
+    format!(
+        "# Create: Hypertube (Horizon port) server config: who may travel.\n\
+         # TAG_ONLY: only entities in {TRAVELLER_TAG}.\n\
+         # WHITELIST: only entities in entityWhitelist (the tag is ignored).\n\
+         # BLACKLIST: every entity except entityBlacklist.\n\
+         # TAG_WITH_BLACKLIST: entities in the tag, except entityBlacklist.\n\
+         entityListMode = \"{}\"\n\
+         # Entities that CAN travel in WHITELIST mode.\n\
+         entityWhitelist = [{}]\n\
+         # Entities that CANNOT travel in BLACKLIST and TAG_WITH_BLACKLIST modes.\n\
+         entityBlacklist = [{}]\n",
+        config.mode.name(),
+        quoted(&config.whitelist),
+        quoted(&config.blacklist),
+    )
+}
+
+/// A list of registry ids as the config writes it: `"a", "b"`.
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("\"{name}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The entity-list config in `text` (TOML by convention): the jar's three keys,
+/// each keeping its default when absent or unreadable.
+pub fn parse_entity_list(text: &str) -> EntityListConfig {
+    let mut config = EntityListConfig::default();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match key.trim() {
+            "entityListMode" => {
+                // The TOML value is quoted: `entityListMode = "WHITELIST"`.
+                if let Some(mode) = EntityListMode::from_name(value.trim().trim_matches('"')) {
+                    config.mode = mode;
+                }
+            }
+            "entityWhitelist" => {
+                if let Some(list) = parse_list(value) {
+                    config.whitelist = list;
+                }
+            }
+            "entityBlacklist" => {
+                if let Some(list) = parse_list(value) {
+                    config.blacklist = list;
+                }
+            }
+            _ => {}
+        }
+    }
+    config
+}
+
+/// A TOML-ish list of quoted ids: `["a", "b"]`. `None` when it is not one.
+fn parse_list(value: &str) -> Option<Vec<String>> {
+    let inner = value.trim().strip_prefix('[')?.strip_suffix(']')?;
+    let mut names = Vec::new();
+    for part in inner.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        names.push(unquote(part)?.to_owned());
+    }
+    Some(names)
+}
+
+/// `text` without the quotes a TOML string has round it, if it has them.
+fn unquote(text: &str) -> Option<&str> {
+    if let Some(inner) = text.strip_prefix('"') {
+        return inner.strip_suffix('"');
+    }
+    let inner = text.strip_prefix('\'')?;
+    inner.strip_suffix('\'')
 }
 
 /// One of the six faces a tube runs along, named as a block state names it.
@@ -181,11 +353,49 @@ impl Dir {
     }
 }
 
+/// One of the three axes a tube runs along, as its block state names it: the
+/// `north_south`/`east_west`/`up_down` booleans, only one of which the jar's
+/// `HypertubeBlock.getState` keeps true (`north_south` first, then `east_west`,
+/// then `up_down`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    NorthSouth,
+    EastWest,
+    UpDown,
+}
+
+impl Axis {
+    /// The two faces of this axis, in the order the jar's `getConnectedFaces`
+    /// lists them (north, south; east, west; up, down): a run takes the first
+    /// one that continues it.
+    pub fn faces(self) -> [Dir; 2] {
+        match self {
+            Axis::NorthSouth => [Dir::North, Dir::South],
+            Axis::EastWest => [Dir::East, Dir::West],
+            Axis::UpDown => [Dir::Up, Dir::Down],
+        }
+    }
+
+    /// The axis a tube's three state booleans name, or `None` for a tube with no
+    /// connection (`connected = false`): the jar's precedence.
+    pub fn from_state(north_south: bool, east_west: bool, up_down: bool) -> Option<Axis> {
+        if north_south {
+            Some(Axis::NorthSouth)
+        } else if east_west {
+            Some(Axis::EastWest)
+        } else if up_down {
+            Some(Axis::UpDown)
+        } else {
+            None
+        }
+    }
+}
+
 /// What the world holds at one cell, as the run walk needs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cell {
-    /// A `create_hypertube:hypertube` block.
-    Tube,
+    /// A `create_hypertube:hypertube` block and the axis its state names.
+    Tube(Axis),
     /// A `create_hypertube:hypertube_entrance` block, and the face it points.
     Entrance(Dir),
     /// Anything else, the air included: the run stops before it.
@@ -216,30 +426,49 @@ pub fn centre([x, y, z]: [i32; 3]) -> [f64; 3] {
     [f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5]
 }
 
-/// Walk the straight run of tubes one step along `facing` from `entrance`.
+/// Walk the run of tubes from `entrance` along the tubes' own connections.
+///
+/// A tube is followed along the axis its state names, taking the first face
+/// that holds another run cell and was not visited yet (the jar's
+/// `TravelPathData` loop over `getConnectedFaces`), so a corner turns the run
+/// where the state names the new axis and a bare tube ends it.
 ///
 /// `None` when the run is shorter than [`MIN_POINTS`], as the jar refuses a
-/// too-short run. The walk never turns: a corner's tube is the last point.
+/// too-short run.
 pub fn plan(entrance: [i32; 3], facing: Dir, world: &mut impl World) -> Option<Run> {
-    let step = facing.step();
     let mut points = vec![centre(entrance)];
-    let mut cell = add(entrance, step);
+    let mut visited = vec![entrance];
+    let mut cell = add(entrance, facing.step());
+    let mut direction = facing;
     let mut last_tube = None;
     let mut ends_at_entrance = false;
     let mut exit = None;
     loop {
         match world.cell(cell) {
-            Cell::Tube => {
+            Cell::Tube(axis) => {
                 points.push(centre(cell));
+                visited.push(cell);
                 last_tube = Some(cell);
-                cell = add(cell, step);
+                let next = axis.faces().into_iter().find_map(|dir| {
+                    let next = add(cell, dir.step());
+                    if visited.contains(&next) {
+                        return None;
+                    }
+                    match world.cell(next) {
+                        Cell::Tube(_) | Cell::Entrance(_) => Some((next, dir)),
+                        Cell::Other => None,
+                    }
+                });
+                let Some((next, dir)) = next else { break };
+                cell = next;
+                direction = dir;
             }
             Cell::Entrance(_) if last_tube.is_some() => {
                 points.push(centre(cell));
                 ends_at_entrance = true;
                 exit = Some(addf(
                     centre(cell),
-                    scale(facing.offset(), EXIT_PAST_ENTRANCE),
+                    scale(direction.offset(), EXIT_PAST_ENTRANCE),
                 ));
                 break;
             }
@@ -251,7 +480,7 @@ pub fn plan(entrance: [i32; 3], facing: Dir, world: &mut impl World) -> Option<R
     }
     let exit = exit.unwrap_or_else(|| {
         let last = last_tube.unwrap_or(entrance);
-        addf(centre(last), scale(facing.offset(), EXIT_PAST_TUBE))
+        addf(centre(last), scale(direction.offset(), EXIT_PAST_TUBE))
     });
     Some(Run {
         points,
@@ -382,6 +611,25 @@ fn scale([x, y, z]: [f64; 3], by: f64) -> [f64; 3] {
     [x * by, y * by, z * by]
 }
 
+fn sub([x, y, z]: [f64; 3], [dx, dy, dz]: [f64; 3]) -> [f64; 3] {
+    [x - dx, y - dy, z - dz]
+}
+
+/// The cross product, as `Vec3.cross`.
+fn cross([ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]) -> [f64; 3] {
+    [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]
+}
+
+/// A unit vector in the same direction, as `Vec3.normalize` (zero stays zero).
+fn normalize(v: [f64; 3]) -> [f64; 3] {
+    let length = distance(v, [0.0; 3]);
+    if length <= f64::EPSILON {
+        [0.0; 3]
+    } else {
+        scale(v, 1.0 / length)
+    }
+}
+
 fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     distance_sq(a, b).sqrt()
 }
@@ -391,6 +639,61 @@ fn distance_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
     let dy = a[1] - b[1];
     let dz = a[2] - b[2];
     dx * dx + dy * dy + dz * dz
+}
+
+/// Where one suction particle starts and how fast it leaves, from the entrance's
+/// centre, the face the mouth points and three draws in `[0, 1)` (two doubles,
+/// then a float, as the jar's `spawnSuctionParticle` takes them):
+/// `TravelInteractTubeBlockEntity.spawnSuctionParticle`.
+///
+/// The particle starts on the mouth's outside, one to two blocks from the
+/// centre plus a random offset across the mouth's face (half a block each way),
+/// and flies back toward the centre at 0.05 blocks a tick.
+pub fn suction_particle(
+    centre: [f64; 3],
+    facing: Dir,
+    offset_a: f64,
+    offset_b: f64,
+    depth: f64,
+) -> ([f64; 3], [f64; 3]) {
+    // The particle lives on the mouth's outside: the jar takes the face
+    // opposite the entrance's own and works in that face's plane.
+    let out = facing.opposite();
+    let normal = out.offset();
+    // `face.getAxis()`: X faces get the Y axis first, Y and Z faces the X one.
+    let tangent_a = match out {
+        Dir::East | Dir::West => [0.0, 1.0, 0.0],
+        Dir::North | Dir::South | Dir::Up | Dir::Down => [1.0, 0.0, 0.0],
+    };
+    let tangent_b = normalize(cross(normal, tangent_a));
+    // The jar's spread: half a block each way on both tangents.
+    let spread = 0.5;
+    let start = addf(
+        addf(centre, scale(normal, 1.0 + depth)),
+        addf(
+            scale(tangent_a, (offset_a - 0.5) * 2.0 * spread),
+            scale(tangent_b, (offset_b - 0.5) * 2.0 * spread),
+        ),
+    );
+    // Back toward the entrance, slowly: the particle's own tick accelerates it.
+    (start, scale(normalize(sub(centre, start)), 0.05))
+}
+
+/// One tick of a suction particle: how far it moves along its initial velocity
+/// and how opaque it is, from its age and lifetime (`SuctionParticle.tick`).
+///
+/// The velocity grows with the square of the progress through the lifetime
+/// (`ACCELERATION_FACTOR = 5`), and the opacity rises to a half and falls back,
+/// scaled to a third at most.
+pub fn suction_step(age: i32, lifetime: i32, velocity: [f64; 3]) -> ([f64; 3], f32) {
+    let progress = f64::from(age) / f64::from(lifetime.max(1));
+    let multiplier = 5.0 * progress * progress;
+    let fade = if progress < 0.5 {
+        progress
+    } else {
+        0.5 - (progress - 0.5)
+    };
+    (scale(velocity, multiplier), (fade / 1.5).max(0.0) as f32)
 }
 
 #[cfg(test)]
@@ -422,7 +725,7 @@ mod tests {
 
     fn tubes(from_x: i32, count: i32) -> Vec<([i32; 3], Cell)> {
         (from_x..from_x + count)
-            .map(|x| ([x, 5, 0], Cell::Tube))
+            .map(|x| ([x, 5, 0], Cell::Tube(Axis::EastWest)))
             .collect()
     }
 
@@ -514,7 +817,7 @@ mod tests {
         let entrance = [-1, 5, 0];
         let mut cells = tubes(0, 2);
         cells.push(([2, 5, 0], Cell::Other));
-        cells.push(([3, 5, 0], Cell::Tube));
+        cells.push(([3, 5, 0], Cell::Tube(Axis::EastWest)));
         let mut world = Row::new(cells);
         let run = plan(entrance, Dir::East, &mut world).expect("two tubes before the wall");
         assert_eq!(run.points.len(), 3);
@@ -523,12 +826,13 @@ mod tests {
     }
 
     #[test]
-    fn a_run_never_turns() {
+    fn a_tube_is_followed_only_along_its_axis() {
         let entrance = [-1, 5, 0];
         let mut cells = tubes(0, 2);
-        // A corner tube one block south of the run: it is not on our line.
-        cells.push(([2, 5, 1], Cell::Tube));
-        cells.push(([2, 5, 0], Cell::Tube));
+        // A corner tube one block south of the run: its state names north/south,
+        // so the east/west run is not followed into it.
+        cells.push(([2, 5, 1], Cell::Tube(Axis::NorthSouth)));
+        cells.push(([2, 5, 0], Cell::Tube(Axis::EastWest)));
         let mut world = Row::new(cells);
         let run = plan(entrance, Dir::East, &mut world).expect("the straight part");
         assert_eq!(run.points.len(), 4);
@@ -537,10 +841,62 @@ mod tests {
     }
 
     #[test]
+    fn a_run_follows_a_corner() {
+        // An L like the in-game leg: entrance at x=-1 facing east, six tubes east,
+        // a corner tube, six tubes south, a far entrance facing north.
+        let entrance = [-1, 5, 0];
+        let mut cells: Vec<([i32; 3], Cell)> = (0..6)
+            .map(|x| ([x, 5, 0], Cell::Tube(Axis::EastWest)))
+            .collect();
+        cells.push(([6, 5, 0], Cell::Tube(Axis::NorthSouth)));
+        cells.extend((1..7).map(|z| ([6, 5, z], Cell::Tube(Axis::NorthSouth))));
+        cells.push(([6, 5, 7], Cell::Entrance(Dir::North)));
+        let mut world = Row::new(cells);
+        let run = plan(entrance, Dir::East, &mut world).expect("the L run");
+        // entrance + 6 tubes east + corner + 6 tubes south + far entrance.
+        assert_eq!(run.points.len(), 15);
+        assert_eq!(run.points[7], centre([6, 5, 0]), "the corner");
+        assert_eq!(run.points[14], centre([6, 5, 7]), "the far entrance");
+        assert!(run.ends_at_entrance);
+        // 1.5 past the far entrance's centre, along the last direction (south).
+        assert_eq!(run.exit, [6.5, 5.5, 7.5 + EXIT_PAST_ENTRANCE]);
+    }
+
+    #[test]
+    fn a_corner_takes_the_first_face_of_its_axis() {
+        let entrance = [-1, 5, 0];
+        let mut world = Row::new(vec![
+            ([0, 5, 0], Cell::Tube(Axis::EastWest)),
+            ([1, 5, 0], Cell::Tube(Axis::NorthSouth)),
+            ([1, 5, -1], Cell::Tube(Axis::NorthSouth)),
+            ([1, 5, 1], Cell::Tube(Axis::NorthSouth)),
+        ]);
+        let run = plan(entrance, Dir::East, &mut world).expect("the corner");
+        // The jar lists north before south, so the run leaves north, not south.
+        assert_eq!(run.points[3], centre([1, 5, -1]));
+        assert_eq!(run.exit, [1.5, 5.5, -0.5 - EXIT_PAST_TUBE]);
+    }
+
+    #[test]
+    fn a_tubes_axis_is_the_first_state_flag_the_jar_keeps() {
+        assert_eq!(Axis::from_state(false, false, false), None);
+        assert_eq!(Axis::from_state(true, false, false), Some(Axis::NorthSouth));
+        // north/south outranks east/west, which outranks up/down (the jar's precedence).
+        assert_eq!(Axis::from_state(true, true, true), Some(Axis::NorthSouth));
+        assert_eq!(Axis::from_state(false, true, true), Some(Axis::EastWest));
+        assert_eq!(Axis::from_state(false, false, true), Some(Axis::UpDown));
+        // The two faces of an axis, in the order the jar lists them.
+        assert_eq!(Axis::NorthSouth.faces(), [Dir::North, Dir::South]);
+        assert_eq!(Axis::EastWest.faces(), [Dir::East, Dir::West]);
+        assert_eq!(Axis::UpDown.faces(), [Dir::Up, Dir::Down]);
+    }
+
+    #[test]
     fn a_vertical_run_exits_downwards() {
         let entrance = [0, 20, 0];
-        let mut cells: Vec<([i32; 3], Cell)> =
-            (0..2).map(|i| ([0, 19 - i, 0], Cell::Tube)).collect();
+        let mut cells: Vec<([i32; 3], Cell)> = (0..2)
+            .map(|i| ([0, 19 - i, 0], Cell::Tube(Axis::UpDown)))
+            .collect();
         cells.push(([0, 17, 0], Cell::Entrance(Dir::Up)));
         let mut world = Row::new(cells);
         let run = plan(entrance, Dir::Down, &mut world).expect("a downward run");
@@ -647,6 +1003,7 @@ mod tests {
 
     #[test]
     fn the_default_blacklist_lets_every_kind_but_two_travel() {
+        let config = EntityListConfig::default();
         for kind in [
             "minecraft:player",
             "minecraft:villager",
@@ -655,34 +1012,19 @@ mod tests {
             "minecraft:armor_stand",
         ] {
             assert!(
-                may_travel(kind, false, &BLACKLISTED_TRAVELLERS),
+                may_travel_with(&config, kind, false, false),
                 "{kind} must travel"
             );
         }
         for kind in ["minecraft:wither", "minecraft:ender_dragon"] {
             assert!(
-                !may_travel(kind, false, &BLACKLISTED_TRAVELLERS),
+                !may_travel_with(&config, kind, false, false),
                 "{kind} must stay"
             );
         }
         // A blacklist names exact registry ids: another namespace's `wither`, or a kind no
         // list mentions, still travels.
-        assert!(may_travel("other:wither", false, &BLACKLISTED_TRAVELLERS));
-    }
-
-    #[test]
-    fn a_spectator_never_travels() {
-        assert!(!may_travel(
-            "minecraft:player",
-            true,
-            &BLACKLISTED_TRAVELLERS
-        ));
-        // The blacklist still refuses its two kinds whatever the mode says.
-        assert!(!may_travel(
-            "minecraft:ender_dragon",
-            true,
-            &BLACKLISTED_TRAVELLERS
-        ));
+        assert!(may_travel_with(&config, "other:wither", false, false));
     }
 
     #[test]
@@ -711,5 +1053,183 @@ mod tests {
         // Negative coordinates floor downwards, as `BlockPos.containing` does.
         assert_eq!(feet_cell([-0.5, 64.2, -0.5]), [-1, 64, -1]);
         assert_eq!(feet_cell([3.0, 5.99, 7.0]), [3, 5, 7]);
+    }
+
+    /// The jar's entity-list defaults with one mode.
+    fn with_mode(mode: EntityListMode) -> EntityListConfig {
+        EntityListConfig {
+            mode,
+            ..EntityListConfig::default()
+        }
+    }
+
+    #[test]
+    fn the_entity_list_modes_are_the_jars() {
+        use EntityListMode::*;
+        for mode in [TagOnly, Whitelist, Blacklist, TagWithBlacklist] {
+            assert_eq!(EntityListMode::from_name(mode.name()), Some(mode));
+        }
+        // The config writes the constant's name; a player may type it in any case.
+        assert_eq!(EntityListMode::from_name(" whitelist "), Some(Whitelist));
+        assert_eq!(
+            EntityListMode::from_name("TAG_WITH_BLACKLIST"),
+            Some(TagWithBlacklist)
+        );
+        assert_eq!(EntityListMode::from_name("EVERYTHING"), None);
+    }
+
+    #[test]
+    fn the_whitelist_mode_takes_only_listed_kinds() {
+        let mut config = with_mode(EntityListMode::Whitelist);
+        config.whitelist = vec!["minecraft:villager".to_owned()];
+        let travels = |kind: &str, in_tag: bool| may_travel_with(&config, kind, in_tag, false);
+        // The tag does not matter in this mode.
+        assert!(travels("minecraft:villager", false));
+        assert!(travels("minecraft:villager", true));
+        assert!(!travels("minecraft:cow", true), "not whitelisted");
+    }
+
+    #[test]
+    fn the_blacklist_mode_refuses_only_listed_kinds() {
+        let config = EntityListConfig::default();
+        let travels = |kind: &str| may_travel_with(&config, kind, false, false);
+        assert!(!travels("minecraft:wither"));
+        assert!(travels("minecraft:cow"));
+        // The blacklist names exact registry ids, not a suffix.
+        assert!(travels("other:wither"));
+    }
+
+    #[test]
+    fn the_tag_modes_read_the_traveller_tag() {
+        let tag_only = with_mode(EntityListMode::TagOnly);
+        assert!(may_travel_with(&tag_only, "minecraft:cow", true, false));
+        assert!(
+            !may_travel_with(&tag_only, "minecraft:zombie", false, false),
+            "TAG_ONLY rides tag members only, whatever the blacklist says"
+        );
+        let tag_and_blacklist = with_mode(EntityListMode::TagWithBlacklist);
+        assert!(may_travel_with(
+            &tag_and_blacklist,
+            "minecraft:cow",
+            true,
+            false
+        ));
+        assert!(
+            !may_travel_with(&tag_and_blacklist, "minecraft:wither", true, false),
+            "the blacklist still refuses a tag member"
+        );
+        assert!(
+            !may_travel_with(&tag_and_blacklist, "minecraft:zombie", false, false),
+            "the tag still refuses a non-member"
+        );
+    }
+
+    #[test]
+    fn a_spectator_never_travels_in_any_mode() {
+        for mode in [
+            EntityListMode::TagOnly,
+            EntityListMode::Whitelist,
+            EntityListMode::Blacklist,
+            EntityListMode::TagWithBlacklist,
+        ] {
+            let config = with_mode(mode);
+            assert!(
+                !may_travel_with(&config, "minecraft:player", true, true),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_parses_its_jars_keys() {
+        let text = r#"
+            # a comment
+            [Travel Settings]
+            entityListMode = "WHITELIST"
+            entityWhitelist = ["minecraft:villager", "minecraft:cow"]
+            entityBlacklist = ["minecraft:pig"]
+            speedMultiplier = 2.0
+        "#;
+        let config = parse_entity_list(text);
+        assert_eq!(config.mode, EntityListMode::Whitelist);
+        assert_eq!(
+            config.whitelist,
+            vec!["minecraft:villager".to_owned(), "minecraft:cow".to_owned()]
+        );
+        assert_eq!(config.blacklist, vec!["minecraft:pig".to_owned()]);
+        let default = EntityListConfig::default();
+        // Missing keys keep the jar's defaults.
+        assert_eq!(parse_entity_list(""), default);
+        // A mode or list that cannot be read keeps the default too.
+        let bad_mode = parse_entity_list("entityListMode = \"SIDEWAYS\"");
+        assert_eq!(bad_mode.mode, EntityListMode::Blacklist);
+        let bad_list = parse_entity_list("entityWhitelist = [oops");
+        assert_eq!(bad_list.whitelist, default.whitelist);
+    }
+
+    #[test]
+    fn the_default_config_is_written_and_read_back() {
+        let default = EntityListConfig::default();
+        let text = format_entity_list(&default);
+        let mode_line = "entityListMode = \"BLACKLIST\"";
+        assert!(text.contains(mode_line), "{text}");
+        assert_eq!(
+            parse_entity_list(&text),
+            default,
+            "the written file reads back as the default"
+        );
+        let other = EntityListConfig {
+            mode: EntityListMode::TagOnly,
+            whitelist: vec!["minecraft:salmon".to_owned()],
+            ..EntityListConfig::default()
+        };
+        assert_eq!(parse_entity_list(&format_entity_list(&other)), other);
+    }
+
+    #[test]
+    fn a_suction_particle_starts_outside_the_mouth_and_flies_in() {
+        let centre = [10.5, 5.5, 0.5];
+        // An entrance facing east: the mouth opens west, so the particle starts
+        // west of the centre, and the middle draws leave it on the axis.
+        let (start, motion) = suction_particle(centre, Dir::East, 0.5, 0.5, 0.0);
+        assert_eq!(start, [9.5, 5.5, 0.5]);
+        assert!((motion[0] - 0.05).abs() < 1e-12, "{motion:?}");
+        assert!(
+            motion[1].abs() < 1e-12 && motion[2].abs() < 1e-12,
+            "{motion:?}"
+        );
+        // The two draws spread it across the mouth's face: half a block up and
+        // half a block along the face's second tangent, and the depth draw adds
+        // a whole block to the distance.
+        let (start, _) = suction_particle(centre, Dir::East, 1.0, 0.0, 0.5);
+        assert!((start[0] - 9.0).abs() < 1e-12, "{start:?}");
+        assert!((start[1] - 6.0).abs() < 1e-12, "{start:?}");
+        assert!((start[2] - 1.0).abs() < 1e-12, "{start:?}");
+        // A mouth pointing down opens up: the particle starts above the centre
+        // and falls toward it. For a vertical face the jar's first tangent is X.
+        let (start, motion) = suction_particle(centre, Dir::Down, 0.5, 0.5, 0.0);
+        assert_eq!(start, [10.5, 6.5, 0.5]);
+        assert!((motion[1] + 0.05).abs() < 1e-12, "{motion:?}");
+    }
+
+    #[test]
+    fn a_suction_particle_accelerates_and_fades_by_its_age() {
+        let velocity = [0.05, 0.0, 0.0];
+        // A new particle has not moved and is invisible.
+        let (delta, alpha) = suction_step(0, 15, velocity);
+        assert_eq!(delta, [0.0; 3]);
+        assert_eq!(alpha, 0.0);
+        // Halfway through: 5 * 0.5^2 = 1.25 times the velocity, at its most opaque
+        // (0.5 of the way up the fade, over the 1.5 scale).
+        let (delta, alpha) = suction_step(15, 30, [0.04, 0.0, 0.0]);
+        assert!((delta[0] - 0.05).abs() < 1e-12, "{delta:?}");
+        assert!((alpha - 1.0 / 3.0).abs() < 1e-6, "{alpha}");
+        // At the end: five times the velocity, fully transparent again.
+        let (delta, alpha) = suction_step(15, 15, velocity);
+        assert!((delta[0] - 0.25).abs() < 1e-12, "{delta:?}");
+        assert_eq!(alpha, 0.0);
+        // Past the end the game removes it; the fade clamps at zero, never negative.
+        let (_, alpha) = suction_step(20, 15, velocity);
+        assert_eq!(alpha, 0.0);
     }
 }
