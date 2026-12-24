@@ -89,8 +89,11 @@ pack's jar was built from.
 | Tube neighbour states | `blocks/HypertubeBlock.java:186-200` | `north_south` = tube north or south; `east_west` only when not north/south; `up_down` only when neither |
 | Exit position | `TravelManager.java:168-200` | last path point; at an entrance, the cell past it (`relative(FACING.getOpposite())`), then `+0.5` along the travel direction; the player leaves with `lastDir * max(speed, 1)` |
 | Re-entry guard | `TravelManager.java:62-79,151-159` | `LAST_TRAVEL_TIME = now + 2000 ms`, `LAST_TRAVEL_BLOCKPOS`, and the last speed is added when re-entering within `1500 ms` of finishing |
+| Damage immunity after a ride | `TravelManager.java:158`, `events/ModServerEvents.java:89-103` | `finishTravel` sets `hypertube_immunity` and `LAST_TRAVEL_TIME = now + 2000 ms`; the first hit clears the tag and is zeroed while the window lasts; a hit on a rider is zeroed and `hurtMarked = false` |
+| Break refusal while travelling | `events/ModServerEvents.java:81-86` | a player carrying the travel tag has every `BlockEvent.BreakEvent` cancelled |
 | Entities that travel | `config/ServerConfig.java` `entityListMode` | default `BLACKLIST` of `wither`, `ender_dragon`; whitelist mode defaults to player/villager/wandering_trader/`create:package` |
 | Curve/collision | `core/connection/BezierConnection.java`, `core/collision/TubeCollision.java` | tubes connect through bezier curves with a collision filler; the path is a polyline of block centres joined by those curves |
+| Corner following | `TravelPathData.java:106-116`, `HypertubeBlock.getConnectedFaces` | at each tube the walk tries the two faces of the state's one axis in order (north/south, east/west, up/down), skipping cells already on the path, and follows the first that is a tube or entrance: a corner turns the run where the state names the new axis |
 | Client half | `core/travel/client/*`, `client/*`, `mixin/core/*` | detached camera, swim pose, suction particles/sound, a bezier tube renderer, keybinds to escape |
 
 ## What the slice takes, and what it leaves
@@ -108,8 +111,8 @@ Left as gaps (recorded in `notes.md`):
 * **kinetic power** (Create's rotation) — the parent is upstream and unlinkable
   (`ARCHITECTURE.md` §3, "No cross-mod API between ports"), so the entrance runs
   at the minimum powered speed instead of 0 (stopped) … 256 rpm;
-* **curves and junctions** — a run is the maximal straight line of tubes; a
-  turning tube ends it (`BezierConnection`, `HyperJunctionBlock`);
+* **curves and junctions** — the jar's bezier connections are not drawn (a turn is a right
+  angle at a corner tube, followed since slice 4) and `HyperJunctionBlock` is not carried;
 * **accelerators** (`hyper_accelerator`), the funnel, the smart-tube
   attachments (scanner, redstone detector), `tube_path`, `coghweel_hole`;
 * **the client half** — detached camera, swim pose, suction particles and

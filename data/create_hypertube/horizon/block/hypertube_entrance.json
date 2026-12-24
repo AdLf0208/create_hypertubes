@@ -1,10 +1,78 @@
 {
   "collision_shapes": {
+    "properties": [
+      "facing"
+    ],
+    "values": {
+      "north": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.4375
+        ]
+      ],
+      "south": [
+        [
+          0.0,
+          0.0,
+          -0.4375,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "east": [
+        [
+          -0.4375,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "west": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.4375,
+          1.0,
+          1.0
+        ]
+      ],
+      "up": [
+        [
+          0.0,
+          -0.4375,
+          0.0,
+          1.0,
+          1.0,
+          1.0
+        ]
+      ],
+      "down": [
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.4375,
+          1.0
+        ]
+      ]
+    },
     "default": []
   },
   "default_state": {
     "facing": "north",
-    "open": "false"
+    "has_block_in_front": "false",
+    "locked": "true",
+    "open": "false",
+    "powered": "false"
   },
   "item": true,
   "properties": {
@@ -38,9 +106,18 @@
         "down"
       ]
     },
+    "has_block_in_front": {
+      "type": "boolean"
+    },
+    "locked": {
+      "type": "boolean"
+    },
     "open": {
+      "type": "boolean"
+    },
+    "powered": {
       "type": "boolean"
     }
   },
-  "template": "minecraft:stone"
+  "template": "minecraft:mangrove_roots"
 }

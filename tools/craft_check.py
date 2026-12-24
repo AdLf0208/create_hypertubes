@@ -91,6 +91,17 @@ def main() -> None:
         wait(3)
         run("interact", x, y, z)
         wait(5)
+        # The interact can land before the block is there or miss under load;
+        # reopen by re-aiming instead of reading a closed menu (measured: a
+        # hosted run read {'screen': 'playing'} right after the second setup).
+        for _ in range(10):
+            if "slots" in run("screen"):
+                return
+            run("command", f"tp @s {float(x) - 0.5} {y} {float(z) + 0.5}")
+            wait(2)
+            run("interact", x, y, z)
+            wait(5)
+        raise SystemExit("the crafting table menu did not open in 10 attempts")
 
     def craft(label: str, items, placements, want_item: str, want_count: int, consumed) -> None:
         setup(items)
