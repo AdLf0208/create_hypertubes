@@ -72,6 +72,17 @@
 #     reports ride=0.8500 (64 rpm -> travel_speed(64)/2 = 0.35 added to 0.5) and
 #     the measured post-accelerator rate is 0.85. SELFTEST=18 inverts the powered
 #     rate to 0.5. One frame of the powered accelerator is written to $SHOT_DIR.
+#  AJ the stress-impact config keys: `acceleratorStressImpact` (and the entrance's
+#     `entranceStressImpact`) feed the two `horizon:kinetic` cog handlers. The
+#     same leg AI run is relaunched with `speedMultiplier = 1.0` and
+#     `acceleratorStressImpact = 200.0` against the same 64 rpm source (capacity
+#     100): 200 > 100, so the pin's `KineticGraph::resolve_at` marks the network
+#     over-stressed, the resolved speed is 0 and the accelerator reads
+#     active=false; `/create_hypertube speed` reports ride=0.5000 and the
+#     measured rate stays 0.5 a tick. The default 4.0 relaunch (leg AI) reports
+#     ride=0.8499 and 0.85 a tick. SELFTEST=19 inverts the over-stressed
+#     expectation to the accelerated value. One frame of the over-stressed
+#     accelerator is written to $SHOT_DIR.
 # SELFTEST=14 flips only AC's walker-stops-at-the-entrance assertion.
 # SELFTEST=15 flips only AE's must-drift assertion (the traveller must stay).
 # SELFTEST=16 flips only AF's must-be-refused drop (it expects the damage).
@@ -88,7 +99,8 @@
 # its rate) back to the 1x values; SELFTEST=10 flips only Y's corner expectation to
 # the right-angle point; SELFTEST=11 flips only Z's straight-model control count;
 # SELFTEST=12 flips only AA's powered-entrance lock assertion; SELFTEST=13 flips
-# only AB's walker-stops-at-the-tube assertion.
+# only AB's walker-stops-at-the-tube assertion; SELFTEST=19 flips only AJ's
+# over-stressed expectation to the accelerated value.
 #  AA the entrance's remaining states: has_block_in_front follows a tube in the
 #     cell opposite the facing, a redstone edge toggles locked (powered tracks
 #     it), water flowing in waterlogs it, and the lock gates the pull (a locked
@@ -294,7 +306,7 @@ selftest_note() { # selftest_note EXPECTED
     # closing paren may not move to the end of the sentence.
     case "$SELFTEST" in
         1) echo "(selftest, must fail) expecting $1" ;;
-        2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18) echo "(selftest: must fail) expecting $1" ;;
+        2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19) echo "(selftest: must fail) expecting $1" ;;
     esac
 }
 on_error() { echo "FAIL: line $1: '$2' exited $?" >&2; ctl logs --lines 40 >&2 || true; }
@@ -2664,4 +2676,90 @@ ctl screenshot "$SHOT_DIR/create_hypertube-accelerator.png" >/dev/null
     || fail "the accelerator screenshot was not written"
 echo "  the accelerator joined the kinetic network and sped the rider from 0.5 to $AI_ON"
 
-echo "PASS: an entrance pulled the traveller into a straight run of $RUN_TUBES tubes and carried them at the jar's 0.5 blocks a tick to 1.5 blocks past the far entrance, an L run with a corner followed the turn to 1.5 blocks past its far entrance while the same run without the corner stopped at the corner, an entrance facing air and a lone tube moved nobody, a solid wall stopped the run, a placed entrance and tube took the facing and axis their placement gives them; a villager was pulled from the same mouth cell and rode the same run to the same exit, while a dropped item and a wither in a mouth cell stayed put (the jar's LivingEntity rule and its default blacklist) and a player holding sneak was refused until the sneak was released; both carried recipes crafted in a crafting table (16 tubes, 1 entrance) with their ingredients consumed and a wrong pattern crafted nothing; and both blocks broke in survival dropped one of themselves, and under the entity-list config a whitelisted villager was pulled while an unlisted cow stayed at its mouth, while under the tag modes a tagged cow rode and an untagged zombie and a blacklisted villager stayed; and the suction particle census grew while a traveller stood in an entrance's mouth and stayed still with the mouth empty; and the suction sound looped while a traveller stood in the mouth and stopped when it emptied, and the travelling sound played while the ride was under way and stopped when it ended, and holding the escape key ended a ride while it changed nothing with no ride under way, the escape leaving the traveller with the look's momentum ($w_adv blocks up over the three ticks after it); speedMultiplier 1.0 rode at $RATE_MEASURED_1X a tick while 2.0 rode at $RATE_MEASURED_2X (the jar multiplies the kinetic speed before its curve: 0.5667, not 1.0), and the corner's curved tube was drawn by the renderer (its samples on the bezier) while the straight model alone drew none; and the entrance's extra states followed: a tube in its mouth set has_block_in_front, a redstone edge toggled locked (powered tracking it), water flowing in waterlogged it, and a locked entrance took a sneaking traveller while an unlocked one took a standing one; and a walker was stopped by a tube's solid collision while the same run ridden carried the traveller through at $AB_RATE a tick with the ride's exclusions set on both halves; and an entrance's own collision reached 7 px toward its mouth: a walker was stopped at its face (x=$acx), the readout matched the jar's box, and the same walk with the entrance removed passed it (x=$acx2); and a finished ride left the traveller with the jar's exit momentum: it reached the far mouth's exit and the next three ticks carried it $ae_adv blocks further; and a finished ride left a one-hit damage immunity: the drop from its far mouth was logged as a fall that took nothing ('$af_land') while the same drop with no ride hurt ('$af_control') and a drop after the window hurt again ('$af_after'), and a travelling player's break of a stone beside the run was refused (the stone stayed) while the same break after the ride took it, and an entrance's open state followed its nearby traveller: open=true while the pull ran and open=false after the mouth emptied ($AH_READ); and the kinetic accelerator was inert when unpowered (active=false, $AI_OFF a tick) and sped the same ride to $AI_ON a tick with ride=0.8500 on the pin's 64 rpm network (active=true)"
+echo "== AJ: the stress-impact config keys stall an over-stressed kinetic network =="
+# upstream ServerConfig.defineInRange("entranceStressImpact", 4.0, 0.0, 100.0)
+# and acceleratorStressImpact. The config written here sets the accelerator to
+# 200.0 against the harness source's 100 capacity: 200 > 100, so the pin's
+# KineticGraph::resolve_at returns signed_speed_rpm 0 and the accelerator is
+# inert (active=false), leaving the ride at the entrance's 0.5.
+stop_game
+write_config \
+    'speedMultiplier = 1.0' \
+    'entranceStressImpact = 4.0' \
+    'acceleratorStressImpact = 200.0'
+launch
+end_cmd "fill $((X0 - 6)) $Y $((AI_Z - 1)) $((X0 + 40)) $Y $((AI_Z + 1)) minecraft:air"
+end_cmd "fill $((X0 - 6)) $((Y + 1)) $((AI_Z - 1)) $((X0 + 40)) $((Y + 3)) $((AI_Z + 1)) minecraft:air"
+ctl wait 4 >/dev/null
+end_cmd "setblock $X0 $Y $AI_Z ${ENTRANCE_EAST}"
+ctl wait 2 >/dev/null
+end_cmd "setblock $((X0 + 21)) $Y $AI_Z ${ENTRANCE_WEST}"
+ctl wait 2 >/dev/null
+end_cmd "fill $((X0 + 1)) $Y $AI_Z $((X0 + 20)) $Y $AI_Z ${TUBE_EW}"
+ctl wait 2 >/dev/null
+end_cmd "setblock $AI_ACC $Y $AI_Z ${ACCELERATOR_EAST}"
+ctl wait 6 >/dev/null
+AJ_BEFORE=$(accelerator_read "$AI_ACC" "$Y" "$AI_Z")
+[ "$AJ_BEFORE" = "$ACCELERATOR_EAST" ] \
+    || fail "leg AJ: the accelerator did not place at $AI_ACC,$Y,$AI_Z (got '$AJ_BEFORE')"
+[ "$(active_of "$(block_state "$AI_ACC" "$Y" "$AI_Z")")" = false ] \
+    || fail "leg AJ: an unpowered accelerator read active=true before the source was armed"
+end_cmd "setblock $AI_ACC $((Y + 1)) $AI_Z minecraft:redstone_block"
+ctl wait 4 >/dev/null
+ctl chat "/create_hypertube kinetic $AI_ACC $((Y + 1)) $AI_Z 64" >/dev/null
+AJ_KIN=""
+for _ in $(seq 1 60); do
+    ctl wait 1 >/dev/null
+    AJ_KIN=$(ctl messages 8 | jq -r '.chat[]' | grep -oE 'create_hypertube n=[0-9]+ kinetic=.*' | tail -n1 || true)
+    [ -n "$AJ_KIN" ] && break
+done
+echo "  over-stressed source: $AJ_KIN"
+[ -n "$AJ_KIN" ] || fail "leg AJ: the kinetic readout did not answer for the 64 rpm source"
+AJ_RATE=$(ai_rate "$AI_Z" $((AI_ACC + 1)))
+AJ_READ=$(speed_readout 0)
+AJ_ACTIVE=$(active_of "$(block_state "$AI_ACC" "$Y" "$AI_Z")")
+echo "  over-stressed: rate=$AJ_RATE $AJ_READ active=$AJ_ACTIVE"
+if [ "$SELFTEST" = 19 ]; then
+    selftest_note "the over-stressed accelerator to leave the ride at 0.5 a tick instead of the accelerated value"
+fi
+python3 - "$AJ_READ" "$AJ_RATE" "$AJ_ACTIVE" "$AJ_KIN" "$SELFTEST" <<'PY' \
+    || fail "leg AJ: the stress-impact config did not stall the 100-capacity network (readout '$AJ_READ', rate=$AJ_RATE, active=$AJ_ACTIVE, source '$AJ_KIN')"
+import re
+import sys
+
+line, rate, active, kin, selftest = (
+    sys.argv[1],
+    float(sys.argv[2]),
+    sys.argv[3],
+    sys.argv[4],
+    sys.argv[5],
+)
+ride = float(re.search(r"ride=(-?[0-9.]+)", line).group(1))
+kinetic = float(re.search(r"kinetic=(-?[0-9.]+)", line).group(1))
+accel = int(re.search(r"accel=([0-9]+)", line).group(1))
+resolved = float(re.search(r"kinetic=(-?[0-9.]+)", kin).group(1))
+source = float(re.search(r"source=(-?[0-9.]+)", kin).group(1))
+if selftest == "19":
+    expect_rate, expect_ride, expect_active = 0.85, 0.8499, "true"
+    expect_kinetic, expect_resolved, expect_accel = 64.0, 64.0, 1
+else:
+    expect_rate, expect_ride, expect_active = 0.5, 0.5, "false"
+    expect_kinetic, expect_resolved, expect_accel = 0.0, 0.0, 0
+if (
+    abs(rate - expect_rate) > 0.03
+    or abs(ride - expect_ride) > 1e-3
+    or active != expect_active
+    or abs(abs(kinetic) - abs(expect_kinetic)) > 0.2
+    or abs(resolved - expect_resolved) > 0.2
+    or abs(source - 64.0) > 0.2
+    or (expect_accel == 0 and accel != 0)
+    or (expect_accel == 1 and accel < 1)
+):
+    sys.exit(1)
+PY
+ctl screenshot "$SHOT_DIR/create_hypertube-stress.png" >/dev/null
+[ -s "$SHOT_DIR/create_hypertube-stress.png" ] \
+    || fail "the over-stressed accelerator screenshot was not written"
+echo "  the stress-impact config stalled the network: active=$AJ_ACTIVE, ride=$AJ_RATE a tick"
+
+echo "PASS: an entrance pulled the traveller into a straight run of $RUN_TUBES tubes and carried them at the jar's 0.5 blocks a tick to 1.5 blocks past the far entrance, an L run with a corner followed the turn to 1.5 blocks past its far entrance while the same run without the corner stopped at the corner, an entrance facing air and a lone tube moved nobody, a solid wall stopped the run, a placed entrance and tube took the facing and axis their placement gives them; a villager was pulled from the same mouth cell and rode the same run to the same exit, while a dropped item and a wither in a mouth cell stayed put (the jar's LivingEntity rule and its default blacklist) and a player holding sneak was refused until the sneak was released; both carried recipes crafted in a crafting table (16 tubes, 1 entrance) with their ingredients consumed and a wrong pattern crafted nothing; and both blocks broke in survival dropped one of themselves, and under the entity-list config a whitelisted villager was pulled while an unlisted cow stayed at its mouth, while under the tag modes a tagged cow rode and an untagged zombie and a blacklisted villager stayed; and the suction particle census grew while a traveller stood in an entrance's mouth and stayed still with the mouth empty; and the suction sound looped while a traveller stood in the mouth and stopped when it emptied, and the travelling sound played while the ride was under way and stopped when it ended, and holding the escape key ended a ride while it changed nothing with no ride under way, the escape leaving the traveller with the look's momentum ($w_adv blocks up over the three ticks after it); speedMultiplier 1.0 rode at $RATE_MEASURED_1X a tick while 2.0 rode at $RATE_MEASURED_2X (the jar multiplies the kinetic speed before its curve: 0.5667, not 1.0), and the corner's curved tube was drawn by the renderer (its samples on the bezier) while the straight model alone drew none; and the entrance's extra states followed: a tube in its mouth set has_block_in_front, a redstone edge toggled locked (powered tracking it), water flowing in waterlogged it, and a locked entrance took a sneaking traveller while an unlocked one took a standing one; and a walker was stopped by a tube's solid collision while the same run ridden carried the traveller through at $AB_RATE a tick with the ride's exclusions set on both halves; and an entrance's own collision reached 7 px toward its mouth: a walker was stopped at its face (x=$acx), the readout matched the jar's box, and the same walk with the entrance removed passed it (x=$acx2); and a finished ride left the traveller with the jar's exit momentum: it reached the far mouth's exit and the next three ticks carried it $ae_adv blocks further; and a finished ride left a one-hit damage immunity: the drop from its far mouth was logged as a fall that took nothing ('$af_land') while the same drop with no ride hurt ('$af_control') and a drop after the window hurt again ('$af_after'), and a travelling player's break of a stone beside the run was refused (the stone stayed) while the same break after the ride took it, and an entrance's open state followed its nearby traveller: open=true while the pull ran and open=false after the mouth emptied ($AH_READ); and the kinetic accelerator was inert when unpowered (active=false, $AI_OFF a tick) and sped the same ride to $AI_ON a tick with ride=0.8500 on the pin's 64 rpm network (active=true), while acceleratorStressImpact=200.0 over-stressed the same 100-capacity network: active=$AJ_ACTIVE with ride=$AJ_READ and $AJ_RATE a tick"

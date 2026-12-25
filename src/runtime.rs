@@ -25,7 +25,9 @@
 //   own list, `BLACKLIST` refuses its list, `TAG_WITH_BLACKLIST` takes the tag
 //   minus the blacklist; the defaults are the jar's; `speedMultiplier`
 //   (default 1.0, range 0.5..99) multiplies a tube's kinetic speed before the
-//   speed curve (`TubeUtils.java:160-161`);
+//   speed curve (`TubeUtils.java:160-161`); `entranceStressImpact` and
+//   `acceleratorStressImpact` (default 4.0, range 0..100) are the stress each
+//   kinetic cog consumes (`defineInRange`);
 // * `TravelManager.java:63` — a spectator never travels;
 // * `HyperEntranceBlockEntity.tick` — a traveller holding sneak is not pulled.
 
@@ -58,9 +60,9 @@ pub fn travel_speed(rpm: f32) -> f64 {
 /// The lowest travel speed the jar keeps after a braking accelerator
 /// (`HyperAcceleratorBlock.handleTravelPath`: `Math.max(0.4333f, newSpeed)`).
 pub const MIN_TRAVEL_SPEED: f64 = 0.4333;
-/// Stress impact of one entrance (`ServerConfig.entranceStressImpact`).
+/// Default stress impact of one entrance (`ServerConfig.entranceStressImpact`).
 pub const ENTRANCE_STRESS: f32 = 4.0;
-/// Stress impact of one accelerator (`ServerConfig.acceleratorStressImpact`).
+/// Default stress impact of one accelerator (`ServerConfig.acceleratorStressImpact`).
 pub const ACCELERATOR_STRESS: f32 = 4.0;
 
 /// The acceleration a powered accelerator contributes in one tick, blocks a tick:
@@ -290,8 +292,8 @@ impl Default for EntityListConfig {
     }
 }
 
-/// The jar's `ServerConfig` as this port carries it: the entity-list half and the
-/// tube speed multiplier.
+/// The jar's `ServerConfig` as this port carries it: the entity-list half, the
+/// tube speed multiplier and the two kinetic stress impacts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerConfig {
     /// Who may travel (`entityListMode`, `entityWhitelist`, `entityBlacklist`).
@@ -299,6 +301,12 @@ pub struct ServerConfig {
     /// `speedMultiplier`: the tube's kinetic speed is multiplied by it before the
     /// jar's speed curve. The jar's default is 1.0, its declared range 0.5..=99.0.
     pub speed_multiplier: f64,
+    /// `entranceStressImpact`: stress one entrance's kinetic cog consumes. The
+    /// jar's default is 4.0, its declared range 0.0..=100.0.
+    pub entrance_stress_impact: f32,
+    /// `acceleratorStressImpact`: stress one accelerator's kinetic cog consumes.
+    /// The jar's default is 4.0, its declared range 0.0..=100.0.
+    pub accelerator_stress_impact: f32,
 }
 
 impl Default for ServerConfig {
@@ -306,6 +314,8 @@ impl Default for ServerConfig {
         ServerConfig {
             entity_list: EntityListConfig::default(),
             speed_multiplier: 1.0,
+            entrance_stress_impact: ENTRANCE_STRESS,
+            accelerator_stress_impact: ACCELERATOR_STRESS,
         }
     }
 }
@@ -2149,6 +2159,49 @@ mod tests {
         assert!(
             format_server_config(&ServerConfig::default()).contains("speedMultiplier = 1.0"),
             "the default file names the jar's default"
+        );
+    }
+
+    #[test]
+    fn the_stress_impact_config_keys_are_read_and_written() {
+        let config =
+            parse_server_config("entranceStressImpact = 12.5\nacceleratorStressImpact = 33.0");
+        assert_eq!(config.entrance_stress_impact, 12.5);
+        assert_eq!(config.accelerator_stress_impact, 33.0);
+        // Absent or unreadable keeps the jar's default.
+        let default = ServerConfig::default();
+        assert_eq!(default.entrance_stress_impact, 4.0);
+        assert_eq!(default.accelerator_stress_impact, 4.0);
+        assert_eq!(
+            parse_server_config("entranceStressImpact = oops").entrance_stress_impact,
+            4.0
+        );
+        // The written file carries both keys and reads back.
+        let other = ServerConfig {
+            entrance_stress_impact: 12.5,
+            accelerator_stress_impact: 33.0,
+            ..ServerConfig::default()
+        };
+        let text = format_server_config(&other);
+        assert!(text.contains("entranceStressImpact = 12.5"), "{text}");
+        assert!(text.contains("acceleratorStressImpact = 33.0"), "{text}");
+        assert_eq!(parse_server_config(&text), other);
+    }
+
+    #[test]
+    fn the_stress_impact_config_keys_feed_an_over_stressed_accelerator() {
+        let config =
+            parse_server_config("entranceStressImpact = 12.5\nacceleratorStressImpact = 200.0");
+        assert_eq!(config.entrance_stress_impact, 12.5);
+        // The e2e's over-stress proof: 200.0 impact > the 100-capacity source.
+        assert_eq!(config.accelerator_stress_impact, 200.0);
+        assert_eq!(
+            parse_server_config("acceleratorStressImpact = NaN").accelerator_stress_impact,
+            4.0
+        );
+        assert_eq!(
+            parse_server_config("acceleratorStressImpact = inf").accelerator_stress_impact,
+            4.0
         );
     }
 
