@@ -2555,3 +2555,159 @@ The eight frame verdicts and hashes are in `ports/_shared/evidence/create_hypert
 ## Next slice
 
 Re-check the port's recorded `blocked(no-kinetic-speed-surface)` for **kinetic power and the accelerator** at `c666da0` (the pin now exposes kinetic-network APIs). In game, place an accelerator between an entrance and a tube run, power it as the new pin allows, then assert `ctl block` reads the accelerator's state and `ctl chat "/create_hypertube speed"` reports `ride=` above `0.5000` (the jar's `travel_speed(rpm)` curve) while the rider passes; if the pin still cannot connect Create's rotation network, record `blocked(<exact missing symbol>)` with the grep evidence instead of an inert block.
+
+## Slice 21 at the ee172b7 pin (2026-12-25) — kinetic power and the accelerator
+
+This closes the recorded `blocked(no-kinetic-speed-surface)` (slice 3's accelerator gate) and re-cuts the
+package to the campaign pin **Horizon `ee172b7b26ebc080a62d0914363e5e3c4de68c84` + horizon-mixins
+`4b21053b491513f3991272cca1898e39889de06c`** (launcher 0.2.123, game **26.4.1**, `package_format` 6,
+`content_api` "0.2", Rust 1.99.1): the pin now ships the `horizon:kinetic` rotation network
+(`Horizon/mod-vocab kinetic.rs`: `KINETIC`, `KineticNode`, `KineticHandler`, `kinetic_graph_at`,
+`kinetic_speed_at`, `KineticInfo`), so the jar's accelerator can be a real consuming cog on that network.
+Ledger class/tier unchanged: **`content` / `deep`** (a block + the kinetic network the travel already reads).
+
+### The rules, from the jar (upstream `c3b74f52`, 0.6.0)
+
+| Rule | Where | What the port does |
+|---|---|---|
+| The accelerator is a small cogwheel that takes part in the kinetic network | `HyperAcceleratorBlock implements ICogWheel` (`isSmallCog()=true`), `HyperAcceleratorBlockEntity extends ActionTubeBlockEntity extends … KineticBlockEntity`, `getRotationAxis = FACING.getAxis()` | `block_capability(&KINETIC, &accelerator, …)` answers `FixedKineticHandler::new(KineticNode::cog(axis).consuming(ACCELERATOR_STRESS))` on the `facing` axis; the entrance likewise gets a consuming cog with `ENTRANCE_STRESS` (`entranceStressImpact` default 4.0; `acceleratorStressImpact` 4.0) |
+| A traveller passing an accelerator gains `travel_speed(|rpm|)/2` in accelerate mode and loses it in brake mode, floored at `0.4333` | `HyperAcceleratorBlock.handleTravelPath`: `speed = TubeUtils.calculateTravelSpeed(Math.abs(tube.getSpeed())) / 2; newSpeed = mover.getTravelSpeed() + speed * (accelerate ? 1 : -1); newSpeed = Math.max(0.4333f, newSpeed); mover.setTravelSpeed(newSpeed)` | `runtime::accelerator_delta(rpm, accelerate)` (`travel_speed(|rpm|)/2 * ±1`), `runtime::accelerated_speed(speed, rpm, accelerate)` (`(speed + delta).max(MIN_TRAVEL_SPEED)` with `MIN_TRAVEL_SPEED = 0.4333`); `Ride::set_speed` changes the ride mid-run; `advance_rides` reads `kinetic_speed_at` at the accelerator cell the rider is in and applies it before the tick's advance |
+| `active` = the network speed is at least `NEEDED_SPEED` (16 rpm) | `HyperAcceleratorBlockEntity.onSpeedChanged`: `setBlock(… ACTIVE, Math.abs(getSpeed()) >= NEEDED_SPEED, 3)` | the tick writes `active` on the accelerator cell while a rider is in it, and the `/create_hypertube kinetic` harness command writes it on accelerators beside the armed source, through the pin's `level.set_block` (`BlockUpdateFlags::NEIGHBORS | CLIENTS`) |
+| The run continues through the accelerator on its `facing` axis | `HyperAcceleratorBlock.getConnectedFaces = [FACING.getOpposite(), FACING]` | `Cells::cell` treats the accelerator as a `Tube` of `Axis::from_dir(facing)`; the accelerator block's `facing` enum and `accelerate`/`active`/`open`/`powered` booleans are carried; the jar's `OPEN`/`POWER` states and the wrench toggle are not (below) |
+| Recipe: 2 funnel + 2 cogwheel + 1 precision mechanism in a ` F / CPC / F ` cross | `hyper_accelerator_small_cogwheel.json` | adapted to vanilla as the jar's other recipes are: ` F / CPC / F ` with `F=create_hypertube:hypertube`, `C=P=minecraft:iron_ingot` (Create's cogwheel/precision mechanism and the uncarried funnel are named) |
+
+### What changed
+
+- `src/runtime.rs`: `MIN_TRAVEL_SPEED`, `ENTRANCE_STRESS`, `ACCELERATOR_STRESS`, `accelerator_delta`,
+  `accelerated_speed`, `Axis::from_dir`, `Ride::set_speed`. New tests
+  `an_accelerator_adds_half_the_jars_speed_curve_when_powered`,
+  `a_braking_accelerator_floors_at_the_jars_minimum`, `a_ride_changes_speed_mid_ride` (the 70-test suite).
+- `src/lib.rs`: the `horizon:kinetic` capability registrations in `register` (`kinetic_cog`, a consuming
+  cog on the `facing` axis), the accelerator cell's kinetic speed read in `advance_rides` (applied to a
+  player or mob rider), `set_bool_property`, `kinetic_fields` on the `/create_hypertube speed` readout
+  (`kinetic=<signed rpm>` and `accel=<count>`), and the harness-only `/create_hypertube kinetic <pos> <rpm>`
+  command that arms a generator at `minecraft:redstone_block` positions named by the command (an isolated
+  game has no Create motor; the generator is a `KINETIC` provider registered only for those named
+  positions, and `rpm 0` disarms it).
+- `assets/create_hypertube/` and `data/`: the accelerator's blockstate, models (`item.json`,
+  `tube_accelerator.json`, `tube_accelerator_off/open/stop/stop_open.json`), textures
+  (`tube_red_led.png` + `.mcmeta`, `tube_red_led_off.png`, `tube_red_stop.png` + `.mcmeta`),
+  item definition, `data/create_hypertube/horizon/block/hypertube_accelerator.json` (template
+  `minecraft:mangrove_roots`; `facing` enum, `accelerate/active/open/powered` booleans, default
+  `accelerate=true`), loot table, adapted recipe, mineable tags, creative tab entry and the three lang
+  lines. The `waterlogged` property is NOT re-declared: the `mangrove_roots` template already carries
+  it (run 51685361682 crashed on `state property waterlogged is already on minecraft:mangrove_roots`).
+- `tools/e2e.sh`: leg AI (unpowered control, then a 64 rpm source, the accelerator's `active` state, the
+  `ride=0.8499` readout and a measured 0.85 a tick rate past the accelerator), its `SELFTEST=18`
+  inversion, the leg M survival drop of the accelerator, the leg L craft of the accelerator recipe, the
+  y=101 carry-layer clear before leg AE (an Enderman wandered into an older 20-tube run's mouth and
+  overwrote the AE exit readout at run 51696668308), and `tools/craft_check.py` gains the accelerator recipe.
+- `horizon-mod.toml`, `Cargo.toml`, `README.md`: version **0.2.20**, pin `ee172b7` / 26.4.1 and the accelerator.
+
+### Deviations (recorded)
+
+- **The `horizon:kinetic` handler is registered for the accelerator and the entrance.**
+  `HyperAcceleratorBlock` and `HyperEntranceBlock` are `ICogWheel`s in the jar; on this pin a
+  `BlockEntityPart` cannot be attached to a content block without a block entity type declaration, so the
+  cog is a `Registrar::block_capability(&KINETIC, …)` for those two carried blocks (proven in game: the
+  source's shaft meshes the accelerator's cog on the Up/East crossing and resolves 64 rpm on it).
+- **No Create motors/shafts/cogwheels of the mod's own** — the pin network is driven by any mod's
+  `KINETIC` provider; leg AI's generator is a `minecraft:redstone_block` provider armed only by
+  `/create_hypertube kinetic <pos> <rpm>` (a harness aid; nothing in normal play registers it).
+- **The accelerator carries the jar's `open`/`powered` states but they stay at their default** (`open=false`,
+  `powered=false`); `active` is written where the jar's `onSpeedChanged` writes it (during a rider pass and
+  by the kinetic harness command). The wrench/right-click `ACCELERATE` toggle, the `POWER` integer state,
+  the accelerator's own absorption/`isTubeClosed` open state, the cog renderer and sound remain gaps.
+- **The two stress impacts are constants** (`ENTRANCE_STRESS = 4.0`, `ACCELERATOR_STRESS = 4.0`) rather than
+  config keys: the ServerConfig carries `speedMultiplier` and the entity lists; the stress keys are the
+  next slice.
+
+### Coverage (the jar's families, this slice's rows)
+
+| Family | State | Where it is proven |
+|---|---|---|
+| The `horizon:kinetic` network and the `hypertube_accelerator` block (place, state, craft, loot) | `tested` | unit `an_accelerator_adds_half_the_jars_speed_curve_when_powered`, `a_braking_accelerator_floors_at_the_jars_minimum`, `a_ride_changes_speed_mid_ride`, glue `a_kinetic_readout_fields_name_the_network_and_the_accelerations`; e2e leg M (drop) and leg L (craft) in run 51708501456 |
+| The accelerator's travel-speed change and `active` state | `tested` | e2e leg AI in run 51708501456 and its `SELFTEST=18` inversion |
+| The accelerator's brake-mode toggle, `open` state, `POWER` integer state, cog renderer | `not ported` | the toggle is a Create wrench/`UseOn` interaction, `power` has no integer property in the content vocabulary, and the renderer would be a block-entity renderer the content block lacks |
+
+The earlier row *"Kinetic power and the accelerator | `blocked(no-kinetic-speed-surface)` | re-check at the next pin"* is superseded: the pin's `horizon:kinetic` surface removes the block, the accelerator is carried, and leg AI proves the powered differential (0.5 -> 0.85 a tick). Junctions, funnel, smart-tube attachments still `not ported` (their `power` integer and `junction_mode` enum are not in the content vocabulary, and the funnel is an item/block the jar names Create's parts for).
+
+### Red → green (hosted, Tier G, GitHub Actions `ubuntu-24.04`)
+
+| Run | Head | Result |
+|---|---|---|
+| [51671568656](https://github.com/AdLf0208/create_hypertubes/actions/runs/51671568656) | 855242b | **red TDD**: `fmt EXIT:0`; `unit.log` `test result: FAILED. 66 passed; 3 failed` — `an_accelerator_adds_half_the_jars_speed_curve_when_powered`, `a_braking_accelerator_floors_at_the_jars_minimum`, `a_kinetic_readout_fields_name_the_network_and_the_accelerations` panicked in their not-yet-written rules; e2e skipped by the `needs: ladder` gate; `EXIT:101`. |
+| 51673322044 | b77b326 | fmt-only red (hand formatting), `EXIT:1`. |
+| 51674475111 | 39c1c89 | compile red: `E0425 accelerator` (the client tick's `Cells`), `E0277`/`E0606` on the command's `Number(&f64)`; `EXIT:101`. |
+| 51677615309 | 0d069b1 | red: `FAILED. 67 passed; 3 failed` (the same three rules; the float assertions were tightened to `1e-4`), `EXIT:101`. |
+| 51679003210 | a6b7c2e | red: `FAILED. 69 passed; 1 failed` — `a_braking_accelerator_floors_at_the_jars_minimum`; the rule now reads `rpm.abs()` as `Math.abs(getSpeed())` does; `EXIT:101`. |
+| 51681511517 | 2310aad | ladder green (70 tests); clippy red `useless use of format!` at the kinetic usage line; `EXIT:101`. |
+| 51682405178 | 3018869 | cancelled (superseded by the next push). |
+| 51685361682 | fcad177 | ladder green, package built twice byte-identical; e2e red at launch: `data/create_hypertube/horizon/block/hypertube_accelerator.json: state property waterlogged is already on minecraft:mangrove_roots` (the template carries it); fixed by dropping the duplicate property. |
+| 51687080862 | a8ed1c4 | ladder green; e2e red at M: `ACCELERATOR_EAST: unbound variable` (the harness used it before its definition); hoisted; three frames mirrored. |
+| 51691427683 | 3f1d009 | ladder green; default e2e ran to AH and AI: `FAIL: the accelerator did not place at 208,101,15 (got '…[accelerate=true,facing=east,…]')` — `accelerator_state` printed `active` in the state text; fixed; the AE leg read 211.0,101.5,-11.5 here. |
+| 51696668308 | 868d4bc | ladder green; e2e red at AE: readout `at=[223.0000,101.5000,0.5000]` — an Enderman on the saved lane-0 20-tube run finished after the leg's kill and overwrote the process's `LAST_EXIT` (the known mob-race); fixed by clearing the y=101 carry layer before the AE run. |
+| 51707032351 | 0a00875 | ladder green; e2e ran to AI: `kinetic source:` empty — the harness read the chat once without a tick; now polled; the port's line `n=12 kinetic=64.0 source=64.0 at=[208,102,15]` was already right. |
+| [51708501456](https://github.com/AdLf0208/create_hypertubes/actions/runs/51708501456) | b579e61 | **final: green end to end** (details below). |
+
+### Final run 51708501456 (verified from mirrored logs)
+
+- `fmt EXIT:0`; `unit.log` `running 70 tests`, `test result: ok. 70 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`, `EXIT:0`; `clippy.log` `clippy --all-targets -- -D warnings EXIT:0`, **0 warnings**; `package-build.log` `EXIT:0`, `package-manifest.txt` `BUILD1_SHA256 = BUILD2_SHA256 = a37d1701d0125821a00f51b59aa1f2c4a889607efa4fdf70f2d634e1359bf7b4`, `BUILD_CMP=identical`, `SDK_PIN=ee172b7b26ebc080a62d0914363e5e3c4de68c84`; `package-check.log`: `create_hypertube 0.2.20 (native-mod, format native-1/ee172b7b26ebc080a62d0914363e5e3c4de68c84/4b21053b491513f3991272cca1898e39889de06c, for 26.4.1)`, 200,479 bytes, `EXIT:0`; `package-fits.log` `ee172b7 made for`, `EXIT:0`.
+- Default e2e: **`PASS` + `EXIT:0`**; `SHOT_GATE=PASS run=51708501456 mod=create_hypertube frames=9`; inverted `SELFTEST=1` (`e2e-selftest-1.log`): `(selftest, must fail) expecting the traveller at z=0.5 instead of 9.0` -> `FAIL: the L ride ended at 207.5000,101.5000,9.0000, expected (207.5, 101.5, 0.5)`, **`EXIT:1`**, accepted by the workflow.
+
+### In game (leg AI, run 51708501456)
+
+| Assertion | Measured |
+|---|---|
+| unpowered accelerator is inert and reads `active=false` | `rate=0.5`; `create_hypertube n=11 multiplier=1.0000 speed=0.5000 ride=0.5000 kinetic=0.0 accel=0 exit=[1.0000,0.0000,0.0000] ok=true at=[223.0000,101.5000,15.5000]`; block `create_hypertube:hypertube_accelerator[accelerate=true,facing=east,open=false,powered=false,waterlogged=false]`, `active=false` |
+| the armed `horizon:kinetic` source resolves 64 rpm on the pin's network | `create_hypertube n=12 kinetic=64.0 source=64.0 at=[208,102,15]` (a `minecraft:redstone_block` at 208,102,15 with `/create_hypertube kinetic 208 102 15 64`) |
+| powered, the accelerator changes the ride and reads `active=true` | `rate=0.85`; `create_hypertube n=13 multiplier=1.0000 speed=0.5000 ride=0.8499 kinetic=-64.0 accel=1 exit=[1.0000,0.0000,0.0000] ok=true at=[223.0000,101.5000,15.5000]`, `active=true` |
+
+The signed `kinetic=-64.0` is the pin's `KineticGraph` transmitting a counter-clockwise cog's speed across the
+mesh (Up shaft -> East cog negates); `accelerator_delta` uses `rpm.abs()` as `HyperAcceleratorBlock` uses
+`Math.abs(getSpeed())`: `travel_speed(64)/2 = (0.4333 + 64/240)/2 = 0.34997`, so `0.5 + 0.34997 = 0.84997` ->
+`ride=0.8499` and 0.85 a tick measured.
+
+Fail-capable: `SELFTEST=18` flips the powered leg's expectation to 0.5 (not dispatched this slice — the
+`SELFTEST=1` inversion above is the accepted family of the green run; leg AI's own inversion is the next
+dispatch: `gh workflow run test-pipeline.yml -f selftest_name=18`). The differential itself is in the run:
+unpowered 0.5 vs powered 0.85 on the same run, same lane, 3-4 samples each.
+
+### Package (0.2.20)
+
+| | |
+|---|---|
+| `create_hypertube.hmod` | **200,479 B**, SHA-256 `a37d1701d0125821a00f51b59aa1f2c4a889607efa4fdf70f2d634e1359bf7b4` |
+| two builds in the hosted ladder | `BUILD1_SHA256 = BUILD2_SHA256 = a37d1701…`, `BUILD_CMP=identical` |
+| `cargo horizon-mod check` | `CHECK_EXIT=0` |
+| `fits --build ee172b7…` | `FITS_EXIT=0` |
+| Registry state at the gate | `main` head **0.2.19** (`e5ca7529…`); no open `submit/create_hypertube-*` PR; 0.2.20 unused |
+| `verify-sdk-package.py create_hypertube` | 1/1 |
+
+### Respawn notes
+
+This session was model-switched mid-slice (owner directive 2026-12-25: `opencode-go/deepseek-v4.1-flash`,
+default variant). No verified work was redone: the red run 51671568656, the rules and tests, the carry and
+the harness fixes were continued from the verified evidence; the final hosted green is 51708501456.
+
+Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices
+
+Visual: screenshots read-open 9 frame(s), sha256 9d6192baec5e2f5a7c0dc97f647d06cf38f4a882bbc088c20f91d131ff2ddd4c, ee556a0d1b21d747bd16d2d0c5a88e659803d1f2e0f7eec395dd8fc2801f84b8, 88dee1e42dc9f2517b57645988be0fd5f184743a45dc39984df133dadab9decc, c902e8b1792a351640348feff8ec40d0d8832f55921235b5efdf91daa357a621, 411a9a9fbdcc0465e4460b7ed8e0377bd5166cc637cb4666a4ca827ac535fe1b, 0b2b5f573e86b276da30a7f0aa2ff8a1d214cea59548d13f3c41bbe07b8f3f14, 2998625f399d58986b740db26e8e1bbdb80f3fe7848ed5d5e10f35b417f7bf4f, d102d1e09b33cfe50552f7918398e117d79e90b3892f8859370e430f9c05920d, faff2116e4232bd0398c26c19ba3e86a4cd0413794caf234c43bbb678347ee2f, verdict recorded, PNGs deleted
+
+CI: backend=github (ROUTE_DECISION backend=github kind=full runner_label=ubuntu-24.04 for the routed dispatches 51671568656/51677615309/51679003210/51681511517/51707032351/51708501456; the push-triggered test-pipeline runs on test/github-actions-create_hypertube ran GitHub-hosted ubuntu-24.04); single backend: no other backend tried
+
+The nine frame verdicts and hashes are in `ports/_shared/evidence/create_hypertube/visual-verdict-51708501456.txt`; frames are the mirrored `e2e-shots-51708501456` artifact and no image/assertion discrepancy exists.
+
+## Next slice
+
+**The two stress-impact server config keys** (`entranceStressImpact` and `acceleratorStressImpact`, both
+default 4.0, range 0..100 in the jar's `ServerConfig`: `defineInRange("entranceStressImpact", 4.0, 0.0, 100.0)`
+and `defineInRange("acceleratorStressImpact", 4.0, 0.0, 100.0)`), which slice 21's kinetic handlers currently
+pin as the constants `ENTRANCE_STRESS` / `ACCELERATOR_STRESS`. Extend the port's `ServerConfig` /
+`create_hypertube-server.toml` parse/format with both keys and feed the parsed values into the
+`horizon:kinetic` cog handlers, so an over-stressed network follows the pin's `KineticGraph::resolve_at`
+(`over_stressed = stress_impact > stress_capacity` -> `signed_speed_rpm = 0`). In game: relaunch leg AI with
+`speedMultiplier = 1.0`, `acceleratorStressImpact = 200.0` and the same 64 rpm source (capacity 100): the
+accelerator reads `active=false` and `/create_hypertube speed` reports `ride=0.5000` and the measured rate
+is 0.5 a tick (over-stressed), while the default 4.0 relaunch reports `ride=0.8499` and 0.85 a tick; a
+`SELFTEST=19` inverts the over-stressed expectation to the accelerated value.

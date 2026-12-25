@@ -1,0 +1,18 @@
+{
+  "category": "misc",
+  "key": {
+    "C": "minecraft:iron_ingot",
+    "F": "create_hypertube:hypertube",
+    "P": "minecraft:iron_ingot"
+  },
+  "pattern": [
+    " F ",
+    "CPC",
+    " F "
+  ],
+  "result": {
+    "count": 1,
+    "id": "create_hypertube:hypertube_accelerator"
+  },
+  "type": "minecraft:crafting_shaped"
+}

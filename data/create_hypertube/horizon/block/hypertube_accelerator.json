@@ -1,0 +1,67 @@
+{
+  "collision_shapes": {
+    "default": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ]
+  },
+  "default_state": {
+    "accelerate": "true",
+    "active": "false",
+    "facing": "north",
+    "open": "false",
+    "powered": "false"
+  },
+  "item": true,
+  "properties": {
+    "explosion_resistance": 10.0,
+    "hardness": 1.0,
+    "occludes": false,
+    "requires_tool": false,
+    "sounds": "minecraft:iron_block"
+  },
+  "shapes": {
+    "default": [
+      [
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    ]
+  },
+  "state_properties": {
+    "accelerate": {
+      "type": "boolean"
+    },
+    "active": {
+      "type": "boolean"
+    },
+    "facing": {
+      "type": "enum",
+      "values": [
+        "north",
+        "east",
+        "south",
+        "west",
+        "up",
+        "down"
+      ]
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "powered": {
+      "type": "boolean"
+    }
+  },
+  "template": "minecraft:mangrove_roots"
+}

@@ -1,14 +1,14 @@
-# Package receipt — create_hypertube 0.2.19
+# Package receipt — create_hypertube 0.2.20
 
 | field | value |
 |---|---|
-| version | `0.2.19` |
+| version | `0.2.20` |
 | file | `create_hypertube.hmod` |
-| bytes | 186,422 |
-| sha256 | `e5ca752990e73d54f0bf078c4dfeb20e6a7f59a4cb6009897ffee686df454311` |
+| bytes | 200,479 |
+| sha256 | `a37d1701d0125821a00f51b59aa1f2c4a889607efa4fdf70f2d634e1359bf7b4` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
-| horizon | `c666da0ce8ba97d5542e9d321d40f9df10455e29` |
+| horizon | `ee172b7b26ebc080a62d0914363e5e3c4de68c84` |
 | horizon-mixins | `4b21053b491513f3991272cca1898e39889de06c` |
 
 ## Verification of these exact bytes

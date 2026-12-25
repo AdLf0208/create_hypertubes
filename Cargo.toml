@@ -1,13 +1,13 @@
 [package]
 # Port of Create: Hypertube 0.6.0 (PedroRok/CreateHypertubes, commit
 # c3b74f52437520b05868b5eb965dc54a45d27602, Apache-2.0). Minecraft Java 1.21.1
-# NeoForge; the port targets Horizon 26.3 at the pin in horizon-mod.toml.
+# NeoForge; the port targets Horizon 26.4.1 at the pin in horizon-mod.toml.
 # Clean-room Rust rewrite from the mod's behaviour (FINDINGS.md); local-only
 # until publishing is approved, publishable under Apache-2.0 with this source.
 #
 # Cargo's name and version are not the mod's identity: horizon-mod.toml is.
 name = "create_hypertube"
-version = "0.2.19"
+version = "0.2.20"
 edition = "2024"
 license = "Apache-2.0"
 description = "Create: Hypertube for Horizon: a tube run that carries a player between two entrances"

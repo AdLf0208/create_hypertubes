@@ -14,10 +14,12 @@ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use mod_api::{
-    self, BlockKey, BlockPart, BlockPos, BlockShapeKind, BlockState, BlockUpdateFlags,
-    CameraPoseEvent, CollisionExclusionsError, EntityRef, Hooks, Host, HostBlockStates, LevelHost,
-    LevelRef, LevelTicksHost, PlacementSource, Registrar, RegistrationContext, ServerHost,
-    ServerTickEvent, ServerTickPhase, StateForPlacementEvent, UpdateShapeEvent,
+    self, BlockKey, BlockPart, BlockPos, BlockShapeKind, BlockSide, BlockState, BlockUpdateFlags,
+    CameraPoseEvent, CollisionExclusionsError, CommandArgumentValue, Direction, EntityRef,
+    FixedKineticHandler, Hooks, Host, HostBlockStates, KINETIC, KineticHandler, KineticNode,
+    LevelHost, LevelRef, LevelTicksHost, PlacementSource, Registrar, RegistrationContext,
+    ServerHost, ServerTickEvent, ServerTickPhase, StateForPlacementEvent, UpdateShapeEvent,
+    kinetic_speed_at,
 };
 // The curved tube renderer's geometry types.
 use mod_api::{SubmitCustomGeometryEvent, WorldDepth, WorldQuad};
@@ -38,12 +40,13 @@ use mod_api::{ModParticle, ParticleProvider};
 use mod_api::{BreakBlockEvent, LevelRandomHost, LivingIncomingDamageEvent};
 
 use crate::runtime::{
-    Axis, CAMERA_BEHIND, Cell, Dir, LoopAction, REENTRY_TICKS, Ride, ServerConfig, SoundPhase,
-    TRAVELLER_TAG, World, can_open, centre, detached_camera, entrance_collision, entrance_mouth,
-    escape_step, exclusion_boxes, feet_cell, format_server_config, has_block_in_front, lock_step,
-    loop_action, may_pull, may_travel_with, near_entrance, open_action, parse_server_config, plan,
-    ride_speed, sounds_state, starts_ride, suction_particle, suction_step, sweep_due,
-    tube_collision, waterlogs,
+    ACCELERATOR_STRESS, Axis, CAMERA_BEHIND, Cell, Dir, ENTRANCE_STRESS, LoopAction, NEEDED_SPEED,
+    REENTRY_TICKS, Ride, ServerConfig, SoundPhase, TRAVELLER_TAG, World, accelerated_speed,
+    can_open, centre, detached_camera, entrance_collision, entrance_mouth, escape_step,
+    exclusion_boxes, feet_cell, format_server_config, has_block_in_front, lock_step, loop_action,
+    may_pull, may_travel_with, near_entrance, open_action, parse_server_config, plan, ride_speed,
+    sounds_state, starts_ride, suction_particle, suction_step, sweep_due, tube_collision,
+    waterlogs,
 };
 // The travel damage immunity and the break refusal's rules.
 use crate::runtime::{IMMUNITY_TICKS, break_refused, damage_verdict};
@@ -56,6 +59,13 @@ const MOD_ID: &str = "create_hypertube";
 const TUBE: &str = "create_hypertube:hypertube";
 /// The entrance block's id.
 const ENTRANCE: &str = "create_hypertube:hypertube_entrance";
+/// The accelerator block's id: the jar's `ModBlocks.HYPER_ACCELERATOR`.
+const ACCELERATOR: &str = "create_hypertube:hypertube_accelerator";
+/// The vanilla block the harness command arms as a kinetic generator. No content
+/// of this mod uses it: it carries a `KINETIC` source only at positions named by
+/// `/create_hypertube kinetic`, so an isolated e2e game can drive the pin's real
+/// rotation network without a Create parent port.
+const KINETIC_SOURCE_BLOCK: &str = "minecraft:redstone_block";
 /// The suction particle's id: the jar's own `ModParticles.SUCTION_PARTICLE`.
 const SUCTION: &str = "create_hypertube:suction_particle";
 /// The readout command and the permission level it needs: a harness aid
@@ -80,6 +90,9 @@ const IMMUNITY_USAGE: &str = "create_hypertube immunity";
 /// The open-state readout, a harness aid: the entrance's `open` is one block
 /// property, but which writes the port made to it is not visible in any ctl reply.
 const OPEN_USAGE: &str = "create_hypertube open";
+/// Harness-only command that arms a `horizon:kinetic` generator at a position,
+/// then reports the speed the pin's network resolves there.
+const KINETIC_USAGE: &str = "create_hypertube kinetic <pos:block_pos> <rpm:number>";
 const COMMAND_LEVEL: u8 = 2;
 /// The suction sound's event, the jar's `ModSounds.SUCTION` entry in the carried
 /// `assets/create_hypertube/sounds.json` (`sounds/suction.ogg`).
@@ -216,6 +229,10 @@ const WATERLOGGED: &str = "waterlogged";
 /// The entrance's `open` state: the jar's `OPEN`, true while a traveller is near
 /// enough for its mouth to open.
 const OPEN: &str = "open";
+/// The accelerator's `active` state (`Math.abs(speed) >= NEEDED_SPEED`).
+const ACTIVE: &str = "active";
+/// The accelerator's accelerate/brake mode, the jar's `ACCELERATE` property.
+const ACCELERATE: &str = "accelerate";
 /// The water block, and vanilla water's fluid tick delay: the waterlogged
 /// entrance's scheduled tick.
 const WATER: &str = "minecraft:water";
@@ -270,6 +287,28 @@ fn cell_of(tube: Option<Axis>, is_entrance: bool, facing: Option<&str>) -> Cell 
     } else {
         Cell::Other
     }
+}
+
+/// The `horizon:kinetic` handler for a consuming cog on `FACING.getAxis()`,
+/// the jar's `ICogWheel` / `KineticBlockEntity` shape for the accelerator and
+/// the entrance (`acceleratorStressImpact` and `entranceStressImpact`).
+fn kinetic_cog(
+    host: &dyn ServerHost,
+    side: BlockSide,
+    stress: f32,
+) -> Option<Box<dyn KineticHandler>> {
+    let facing = side
+        .level
+        .block_property(host, side.pos, FACING)
+        .and_then(|name| Dir::from_name(&name))?;
+    let axis = match Axis::from_dir(facing) {
+        Axis::NorthSouth => Direction::South,
+        Axis::EastWest => Direction::East,
+        Axis::UpDown => Direction::Up,
+    };
+    Some(Box::new(FixedKineticHandler::new(
+        KineticNode::cog(axis).consuming(stress),
+    )))
 }
 
 /// One traveller's ride: the entity to move, and where along the run it is.
@@ -340,6 +379,14 @@ static BREAKS_ALLOWED: AtomicU64 = AtomicU64::new(0);
 /// readout names them (a block property alone cannot say who changed it).
 static OPENS: AtomicU64 = AtomicU64::new(0);
 static CLOSES: AtomicU64 = AtomicU64::new(0);
+/// Command-armed harness generators on `minecraft:redstone_block`, keyed by
+/// position: the pin's `horizon:kinetic` network resolves them like any other
+/// mod's shaft. Empty in normal play.
+static KINETIC_SOURCES: Mutex<BTreeMap<[i32; 3], f32>> = Mutex::new(BTreeMap::new());
+/// Signed speed of the last kinetic network resolved for a rider, f32 bits.
+static LAST_KINETIC_RPM: AtomicU32 = AtomicU32::new(0);
+/// How many times a rider's speed was changed by an accelerator.
+static ACCELERATIONS: AtomicU64 = AtomicU64::new(0);
 
 /// What the port keeps between server ticks: the rides in progress, when each traveller's
 /// last ride ended (the re-entry guard), its own tick count, and the entity-list config.
@@ -384,8 +431,32 @@ impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _context: &RegistrationContext) {
         let tube = r.block_key(TUBE);
         let entrance = r.block_key(ENTRANCE);
+        let accelerator = r.block_key(ACCELERATOR);
         r.block_part(tube, TubeShape { tube, entrance });
         r.block_part(entrance, EntranceShape);
+        // The pin's `horizon:kinetic` rotation network (upstream's
+        // `ICogWheel` / `KineticBlockEntity`): the accelerator and the entrance
+        // are consuming cogs on their `FACING` axis, so an adjacent Create-style
+        // shaft or cog drives them through the pin's own graph resolver.
+        r.block_capability(&KINETIC, &accelerator, |host, side, _state, _entity| {
+            kinetic_cog(&*host, side, ACCELERATOR_STRESS)
+        });
+        r.block_capability(&KINETIC, &entrance, |host, side, _state, _entity| {
+            kinetic_cog(&*host, side, ENTRANCE_STRESS)
+        });
+        // Harness-only source: answers at positions armed by the `kinetic`
+        // command, so an isolated game can drive the real network.
+        let source = r.block_key(KINETIC_SOURCE_BLOCK);
+        r.block_capability(&KINETIC, &source, |_host, side, _state, _entity| {
+            let sources = KINETIC_SOURCES
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            sources.get(&side.pos).map(|&rpm| {
+                Box::new(FixedKineticHandler::new(
+                    KineticNode::shaft(Direction::Up).generating(rpm, 100.0),
+                )) as Box<dyn KineticHandler>
+            })
+        });
         // The suction particle's key: a custom sprite provider, resolved from
         // this package's `assets/create_hypertube/particles/suction_particle.json`.
         SUCTION_KEY.get_or_init(|| r.particle_key(SUCTION));
@@ -456,6 +527,9 @@ impl Hooks for Mod {
             .commands
             .push(Command::op(IMMUNITY_USAGE, COMMAND_LEVEL));
         event.commands.push(Command::op(OPEN_USAGE, COMMAND_LEVEL));
+        event
+            .commands
+            .push(Command::op(KINETIC_USAGE, COMMAND_LEVEL));
     }
 
     /// The suction readouts' answers; anything else is another mod's command.
@@ -561,6 +635,52 @@ impl Hooks for Mod {
                 CLOSES.load(Ordering::Relaxed),
             );
             let _ = host.commands().feedback(Text::literal(line));
+            return Flow::Cancel;
+        }
+        if literals.as_slice() == ["create_hypertube", "kinetic"] {
+            let invocation = event.command;
+            let (
+                Some(CommandArgumentValue::BlockPos(pos)),
+                Some(CommandArgumentValue::Number(rpm)),
+            ) = (invocation.argument("pos"), invocation.argument("rpm"))
+            else {
+                let _ = host.commands().feedback(Text::literal(
+                    "usage: /create_hypertube kinetic <pos> <rpm>".to_owned(),
+                ));
+                return Flow::Cancel;
+            };
+            {
+                let mut sources = KINETIC_SOURCES
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if *rpm == 0.0 {
+                    sources.remove(pos);
+                } else {
+                    sources.insert(*pos, *rpm as f32);
+                }
+            }
+            let level = invocation
+                .dimension
+                .id(host)
+                .and_then(|dimension| host.level(&dimension));
+            let resolved = level.map_or(0.0, |level| kinetic_speed_at(host, level, *pos));
+            LAST_KINETIC_RPM.store(resolved.to_bits(), Ordering::Relaxed);
+            // The jar's `onSpeedChanged` writes `ACTIVE` whenever the network's
+            // speed crosses `NEEDED_SPEED`, whether or not a rider is passing.
+            if let (Some(level), Some(accelerator)) = (level, host.block_key(ACCELERATOR)) {
+                for direction in Direction::ALL {
+                    let at = add(*pos, direction.normal());
+                    if level.block(&*host, at) == Some(accelerator) {
+                        let speed = kinetic_speed_at(host, level, at);
+                        set_bool_property(host, level, at, ACTIVE, speed.abs() >= NEEDED_SPEED);
+                    }
+                }
+            }
+            let n = READOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+            let _ = host.commands().feedback(Text::literal(format!(
+                "create_hypertube n={n} kinetic={resolved:.1} source={rpm:.1} at=[{},{},{}]",
+                pos[0], pos[1], pos[2]
+            )));
             return Flow::Cancel;
         }
         if literals.as_slice() != ["create_hypertube", "particles"] {
@@ -683,6 +803,7 @@ impl Hooks for Mod {
                 level,
                 tube,
                 entrance,
+                accelerator: host.block_key(ACCELERATOR),
             };
             entrance_at(feet_cell(position), &mut cells)
         };
@@ -789,17 +910,18 @@ impl Hooks for Mod {
         let Some(entrance) = host.block_key(ENTRANCE) else {
             return;
         };
+        let accelerator = host.block_key(ACCELERATOR);
         let mut state = self.state();
         state.now += 1;
         let now = state.now;
         release_escaped(host, &mut state, now);
-        advance_rides(host, &mut state, now);
+        advance_rides(host, &mut state, now, accelerator);
         // The guard only has to outlive its own ticks; a busy tube would otherwise keep one
         // entry per traveller that ever rode. The immunity is one-shot and expires with the
         // same window (the jar's DEFAULT_TRAVEL_TIME writes both).
         state.finished.retain(|_, at| now - *at < REENTRY_TICKS);
         state.immunity.retain(|_, at| now <= *at);
-        pull_travellers(host, &mut state, tube, entrance);
+        pull_travellers(host, &mut state, tube, entrance, accelerator);
         publish_ride_views(&state);
     }
 
@@ -914,6 +1036,7 @@ fn scan_corners(host: &dyn ClientHost, at: [i32; 3]) -> Vec<CornerCurve> {
         level,
         tube,
         entrance,
+        accelerator: host.block_key(ACCELERATOR),
     };
     let mut curves = Vec::new();
     for dx in -CORNER_SCAN..=CORNER_SCAN {
@@ -1143,6 +1266,13 @@ fn renderer_line(n: u64, read: Option<&RendererRead>) -> String {
     line
 }
 
+/// The kinetic fields the speed readout adds: the resolved speed of the last
+/// accelerator a rider passed, and how many accelerations the port applied.
+fn kinetic_fields(rpm: f32, accel: u64) -> String {
+    let rpm = if rpm.is_finite() { rpm } else { 0.0 };
+    format!(" kinetic={rpm:.1} accel={accel}")
+}
+
 /// The speed readout's line: the config in force, the speed it gives, the last started
 /// ride's speed, and the last finished ride's exit - where it ended and the momentum set
 /// on the traveller (a harness aid: neither is visible in any ctl reply).
@@ -1155,7 +1285,13 @@ fn speed_line(n: u64, multiplier: f64, speed: f64, ride: &str, exit: Option<Exit
         }
         None => "exit=none at=none".to_owned(),
     };
-    format!("create_hypertube n={n} multiplier={multiplier:.4} speed={speed:.4} ride={ride} {exit}")
+    let kinetic = kinetic_fields(
+        f32::from_bits(LAST_KINETIC_RPM.load(Ordering::Relaxed)),
+        ACCELERATIONS.load(Ordering::Relaxed),
+    );
+    format!(
+        "create_hypertube n={n} multiplier={multiplier:.4} speed={speed:.4} ride={ride}{kinetic} {exit}"
+    )
 }
 
 /// A position or velocity as the readouts print it: `x,y,z`, four decimals.
@@ -1225,11 +1361,36 @@ fn arm_immunity(state: &mut State, rider: &Rider, now: i64) {
 
 /// Move every ride one tick along its path. A ride ends when the path is spent or the game
 /// refuses the teleport (a stale handle: the traveller left, died, or changed level).
-fn advance_rides(host: &mut dyn ServerHost, state: &mut State, now: i64) {
+fn advance_rides(
+    host: &mut dyn ServerHost,
+    state: &mut State,
+    now: i64,
+    accelerator: Option<BlockKey>,
+) {
     // Whether each ended ride reached the path's end (the jar's finishTravel, which
     // arms the immunity): a refused teleport is no finish.
     let mut ended: Vec<(u128, bool)> = Vec::new();
     for (uuid, rider) in state.rides.iter_mut() {
+        // Upstream's `TravelPathMover` calls `handleTravelPath` on each tube
+        // action point the mover enters, so an accelerator changes the ride's
+        // speed here, from the pin's `horizon:kinetic` network.
+        if let (Some(key), Some(level)) = (accelerator, rider.entity.level(host)) {
+            let cell = feet_cell(rider.ride.position());
+            if level.block(&*host, cell) == Some(key) {
+                let rpm = kinetic_speed_at(host, level, cell);
+                let accelerate =
+                    level.block_property(&*host, cell, ACCELERATE).as_deref() != Some("false");
+                let active = rpm.abs() >= NEEDED_SPEED;
+                set_bool_property(host, level, cell, ACTIVE, active);
+                LAST_KINETIC_RPM.store(rpm.to_bits(), Ordering::Relaxed);
+                let next = accelerated_speed(rider.ride.speed(), rpm, accelerate);
+                if (next - rider.ride.speed()).abs() > 1e-9 {
+                    rider.ride.set_speed(next);
+                    LAST_RIDE_SPEED.store(next.to_bits(), Ordering::Relaxed);
+                    ACCELERATIONS.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
         rider.ride.advance();
         let going = !rider.ride.finished();
         let at = rider.ride.position();
@@ -1368,6 +1529,7 @@ fn pull_travellers(
     state: &mut State,
     tube: BlockKey,
     entrance: BlockKey,
+    accelerator: Option<BlockKey>,
 ) {
     let players = host.players().server_players();
     let player_entities: Vec<EntityRef> = players.iter().map(|player| player.entity()).collect();
@@ -1424,6 +1586,7 @@ fn pull_travellers(
                 level,
                 tube,
                 entrance,
+                accelerator,
             };
             let Some((mouth, facing)) = entrance_at(feet, &mut cells) else {
                 continue;
@@ -1571,6 +1734,31 @@ fn write_open(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], open: b
     }
 }
 
+/// Write one boolean property on a block through the level's own set route,
+/// keeping every other property. True when the block now reads the wanted value.
+fn set_bool_property(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    pos: [i32; 3],
+    key: &str,
+    value: bool,
+) -> bool {
+    let Some(current) = level.block_property(&*host, pos, key) else {
+        return false;
+    };
+    if (current == "true") == value {
+        return true;
+    }
+    let Some(state) = level.block_state(&*host, pos) else {
+        return false;
+    };
+    let Ok(wanted) = state.with(&host.block_states(), key, bool_name(value)) else {
+        return false;
+    };
+    let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
+    matches!(level.set_block(host, pos, wanted, flags), Ok(true))
+}
+
 /// The open-state readout's line: the entrances open right now and how many writes
 /// opened or closed one.
 fn open_line(n: u64, open: usize, opened: u64, closed: u64) -> String {
@@ -1595,6 +1783,7 @@ struct Cells<'a> {
     level: LevelRef,
     tube: BlockKey,
     entrance: BlockKey,
+    accelerator: Option<BlockKey>,
 }
 
 impl World for Cells<'_> {
@@ -1611,6 +1800,13 @@ impl World for Cells<'_> {
         };
         let tube = if block == self.tube {
             self.tube_axis(pos)
+        } else if self.accelerator == Some(block) {
+            // `HyperAcceleratorBlock.getConnectedFaces` is `[FACING.opposite, FACING]`,
+            // so the run continues on the cog's axis.
+            self.level
+                .block_property(self.host, pos, FACING)
+                .and_then(|name| Dir::from_name(&name))
+                .map(Axis::from_dir)
         } else {
             None
         };
@@ -2147,7 +2343,8 @@ mod tests {
     fn a_speed_readout_names_its_exit() {
         assert_eq!(
             speed_line(1, 1.0, 0.5, "none", None),
-            "create_hypertube n=1 multiplier=1.0000 speed=0.5000 ride=none exit=none at=none"
+            "create_hypertube n=1 multiplier=1.0000 speed=0.5000 ride=none \
+             kinetic=0.0 accel=0 exit=none at=none"
         );
         let read = ExitRead {
             at: [211.5, 101.5, 0.5],
@@ -2157,7 +2354,7 @@ mod tests {
         assert_eq!(
             speed_line(2, 2.0, 0.5667, "0.5667", Some(read)),
             "create_hypertube n=2 multiplier=2.0000 speed=0.5667 ride=0.5667 \
-             exit=[1.0000,0.0000,0.0000] ok=true at=[211.5000,101.5000,0.5000]"
+             kinetic=0.0 accel=0 exit=[1.0000,0.0000,0.0000] ok=true at=[211.5000,101.5000,0.5000]"
         );
     }
 
@@ -2237,6 +2434,11 @@ mod tests {
             collision_line(8, &none),
             "create_hypertube n=8 cell=none sets=0/0 most=0 err=not-a-player"
         );
+    }
+
+    #[test]
+    fn a_kinetic_readout_fields_name_the_network_and_the_accelerations() {
+        assert_eq!(kinetic_fields(64.0, 3), " kinetic=64.0 accel=3");
     }
 
     #[test]

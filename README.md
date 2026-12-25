@@ -2,7 +2,7 @@
 
 Ride through glass tubes between two entrances. This is a Rust port of
 [Create: Hypertube](https://github.com/PedroRok/CreateHypertubes) (Apache-2.0)
-for [Horizon](https://github.com/horizon-rust/horizon), Minecraft 26.3.
+for [Horizon](https://github.com/horizon-rust/horizon), Minecraft 26.4.1.
 
 ## What this slice does
 
@@ -38,6 +38,13 @@ for [Horizon](https://github.com/horizon-rust/horizon), Minecraft 26.3.
   carries the jar's `entityListMode` (`TAG_ONLY`, `WHITELIST`, `BLACKLIST`,
   `TAG_WITH_BLACKLIST`), `entityWhitelist` and `entityBlacklist`, and the
   carried `create_hypertube:traveller_entities` tag is what the tag modes read.
+- **Kinetic accelerator** — `hypertube_accelerator` joins the pin's
+  `horizon:kinetic` rotation network as a consuming cog on its `facing` axis.
+  While a powered network turns it (`active` state), a rider passing through
+  gains `travel_speed(|rpm|) / 2` blocks a tick in accelerate mode, or loses it
+  in brake mode (floored at `0.4333`), as `HyperAcceleratorBlock.handleTravelPath`
+  does. Its recipe uses the same pattern as the jar's, with vanilla iron ingots
+  in place of Create's cogwheel and precision mechanism.
 - **The speed multiplier** — `speedMultiplier` in the same server config is
   applied where the jar applies it: to the tube's kinetic speed, before its
   speed curve. At this port's stand-in 16 rpm, `2.0` rides at
@@ -87,9 +94,11 @@ the creative menu under *Create: Hypertube*.
 
 ## What it does not do yet
 
-- **No kinetic power.** Create's rotation network is not linkable, so an
-  entrance always runs at its minimum powered speed and **accelerators are not
-  ported**.
+- **No Create motor or shafts.** The pin's `horizon:kinetic` network carries
+  rotation from any mod's shaft or cog, so accelerators consume real network
+  speed, but this port does not add Create's motors, shafts or cogwheels; an
+  entrance without a kinetic source keeps the jar's minimum powered speed
+  (16 rpm stand-in).
 - **No junctions or splitters** — a junction block and the smart-tube
   attachments are not ported; the corner's bezier path and its curved tube
   renderer are carried.
@@ -119,7 +128,7 @@ The package is built by the SDK's own tool, which fetches the pinned SDK into
 cargo test                        # the pure travel rules and the glue's tests
 cargo horizon-mod build           # -> target/horizon-mod/create_hypertube.hmod
 cargo horizon-mod check create_hypertube.hmod
-cargo horizon-mod fits create_hypertube.hmod --build 7ec3f5b    # the pin
+cargo horizon-mod fits create_hypertube.hmod --build ee172b7    # the pin
 ```
 
 Building a **game** that carries it and running the in-game checks is the hosted

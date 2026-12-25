@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Craft the port's two carried recipes in a real crafting table.
+"""Craft the port's three carried recipes in a real crafting table.
 
 Called by `tools/e2e.sh` with the open game's control socket. Uses the
 harness's crafting grid (`ctl screen`: slots 100-108 row-major, result 200),
@@ -175,7 +175,23 @@ def main() -> None:
         ],
     )
 
-    # 3. Control: the tube recipe's ring, but all copper — no result.
+    # 3. F / C P C / F -> 1 accelerator (F = hypertube, C/P = iron ingots).
+    craft(
+        "accelerator F/CPC/F",
+        [("create_hypertube:hypertube", 2), ("minecraft:iron_ingot", 3)],
+        [
+            ("create_hypertube:hypertube", [101, 107]),
+            ("minecraft:iron_ingot", [103, 104, 105]),
+        ],
+        "create_hypertube:hypertube_accelerator",
+        1,
+        [
+            ("create_hypertube:hypertube", -2),
+            ("minecraft:iron_ingot", -3),
+        ],
+    )
+
+    # 4. Control: the tube recipe's ring, but all copper — no result.
     empty_control(
         "control 9 copper",
         [("minecraft:copper_ingot", 16), ("minecraft:glass_pane", 16)],
@@ -185,7 +201,7 @@ def main() -> None:
         ],
     )
 
-    print("craft_check: both carried recipes crafted with their ingredients consumed", flush=True)
+    print("craft_check: all three carried recipes crafted with their ingredients consumed", flush=True)
 
 
 if __name__ == "__main__":

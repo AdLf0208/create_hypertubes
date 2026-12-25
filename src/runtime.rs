@@ -55,6 +55,29 @@ pub fn travel_speed(rpm: f32) -> f64 {
     0.4333 * (rpm / f64::from(NEEDED_SPEED)).min(1.0) + rpm / 240.0
 }
 
+/// The lowest travel speed the jar keeps after a braking accelerator
+/// (`HyperAcceleratorBlock.handleTravelPath`: `Math.max(0.4333f, newSpeed)`).
+pub const MIN_TRAVEL_SPEED: f64 = 0.4333;
+/// Stress impact of one entrance (`ServerConfig.entranceStressImpact`).
+pub const ENTRANCE_STRESS: f32 = 4.0;
+/// Stress impact of one accelerator (`ServerConfig.acceleratorStressImpact`).
+pub const ACCELERATOR_STRESS: f32 = 4.0;
+
+/// The acceleration a powered accelerator contributes in one tick, blocks a tick:
+/// upstream's `HyperAcceleratorBlock.handleTravelPath` adds
+/// `TubeUtils.calculateTravelSpeed(|rpm|) / 2` in accelerate mode (and subtracts it
+/// in brake mode).
+pub fn accelerator_delta(rpm: f32, accelerate: bool) -> f64 {
+    let rpm = if rpm.is_finite() { rpm.abs() } else { 0.0 };
+    travel_speed(rpm) / 2.0 * if accelerate { 1.0 } else { -1.0 }
+}
+
+/// The ride's speed after passing an accelerator: upstream floors the result at
+/// [`MIN_TRAVEL_SPEED`].
+pub fn accelerated_speed(speed: f64, rpm: f32, accelerate: bool) -> f64 {
+    (speed + accelerator_delta(rpm, accelerate)).max(MIN_TRAVEL_SPEED)
+}
+
 /// The speed an entrance rides at with `speedMultiplier` in force, blocks a tick.
 ///
 /// The jar multiplies the tube's **kinetic speed** by the multiplier inside its
@@ -554,6 +577,16 @@ impl Axis {
         }
     }
 
+    /// The rotation axis of a cog facing `dir`, as `ICogWheel.getRotationAxis`
+    /// (`HyperAcceleratorBlock` and `HyperEntranceBlock` use `FACING.getAxis()`).
+    pub fn from_dir(dir: Dir) -> Axis {
+        match dir {
+            Dir::North | Dir::South => Axis::NorthSouth,
+            Dir::East | Dir::West => Axis::EastWest,
+            Dir::Up | Dir::Down => Axis::UpDown,
+        }
+    }
+
     /// The axis a tube's three state booleans name, or `None` for a tube with no
     /// connection (`connected = false`): the jar's precedence.
     pub fn from_state(north_south: bool, east_west: bool, up_down: bool) -> Option<Axis> {
@@ -1020,6 +1053,16 @@ impl Ride {
     /// the direction by `max(speed, 1)`.
     pub fn speed(&self) -> f64 {
         self.speed
+    }
+
+    /// Set the ride's speed mid-ride, as `TravelPathMover.setTravelSpeed` does
+    /// when a tube action point (an accelerator) changes it.
+    pub fn set_speed(&mut self, speed: f64) {
+        self.speed = if speed.is_finite() {
+            speed.max(0.0)
+        } else {
+            0.0
+        };
     }
 
     /// The path point `behind` points back from the segment being travelled
@@ -2494,5 +2537,43 @@ mod tests {
     fn a_travelling_player_breaks_no_block() {
         assert!(break_refused(true), "a rider's break is refused");
         assert!(!break_refused(false), "a standing player breaks");
+    }
+
+    #[test]
+    fn an_accelerator_adds_half_the_jars_speed_curve_when_powered() {
+        assert_eq!(Axis::from_dir(Dir::East), Axis::EastWest);
+        assert_eq!(Axis::from_dir(Dir::Up), Axis::UpDown);
+        assert_eq!(Axis::from_dir(Dir::South), Axis::NorthSouth);
+        // At 64 rpm the jar's curve is 0.4333 + 64/240 = 0.699967, so the delta is ~0.35.
+        assert!((accelerator_delta(64.0, true) - 0.35).abs() < 1e-4);
+        assert!((accelerated_speed(0.5, 64.0, true) - 0.85).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_braking_accelerator_floors_at_the_jars_minimum() {
+        assert!((accelerated_speed(0.5, 64.0, false) - 0.4333).abs() < 1e-4);
+        // Math.abs(getSpeed()) means reverse rotation accelerates too.
+        assert!((accelerated_speed(0.5, -64.0, true) - 0.85).abs() < 1e-4);
+        // An unpowered or over-stalled network resolves 0 and changes nothing.
+        assert_eq!(accelerated_speed(0.5, 0.0, true), 0.5);
+        assert!((accelerated_speed(0.85, 0.0, false) - 0.85).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_ride_changes_speed_mid_ride() {
+        let entrance = [0, 0, 0];
+        let mut row = Row::new(vec![
+            (entrance, Cell::Entrance(Dir::East)),
+            ([1, 0, 0], Cell::Tube(Axis::EastWest)),
+            ([2, 0, 0], Cell::Tube(Axis::EastWest)),
+            ([3, 0, 0], Cell::Entrance(Dir::West)),
+        ]);
+        let run = plan(entrance, Dir::East, &mut row).expect("a run");
+        let mut ride = Ride::start(centre(entrance), &run, SPEED);
+        assert_eq!(ride.speed(), 0.5);
+        ride.set_speed(accelerated_speed(ride.speed(), 64.0, true));
+        assert!((ride.speed() - 0.85).abs() < 1e-4);
+        ride.set_speed(f64::NAN);
+        assert_eq!(ride.speed(), 0.0, "a non-finite speed cannot move a ride");
     }
 }

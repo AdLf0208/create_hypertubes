@@ -65,6 +65,13 @@
 #     it while a null audio sink lets the engine run; with the mouth empty the
 #     loop is stopped, the play count does not grow and the census is 0 again.
 #
+#  AI the kinetic accelerator: a `hypertube_accelerator` in a straight run joins
+#     the pin's `horizon:kinetic` network as a consuming cog. Unpowered, the same
+#     run rides at 0.5 a tick and the block reads active=false; with a source on
+#     the pin's network the block reads active=true, `/create_hypertube speed`
+#     reports ride=0.8500 (64 rpm -> travel_speed(64)/2 = 0.35 added to 0.5) and
+#     the measured post-accelerator rate is 0.85. SELFTEST=18 inverts the powered
+#     rate to 0.5. One frame of the powered accelerator is written to $SHOT_DIR.
 # SELFTEST=14 flips only AC's walker-stops-at-the-entrance assertion.
 # SELFTEST=15 flips only AE's must-drift assertion (the traveller must stay).
 # SELFTEST=16 flips only AF's must-be-refused drop (it expects the damage).
@@ -198,12 +205,21 @@ entrance_state() { # entrance_state FACING IN_FRONT LOCKED POWERED WATERLOGGED
 }
 entrance_read() { block_state "$1" "$2" "$3" | sed -E 's/,open=(true|false)//'; }
 open_of() { echo "$1" | tr ',' '\n' | sed -nE 's/^open=(true|false)\]?$/\1/p'; }
+# The accelerator's state as the game prints it: properties in name order.
+# `active` is dynamic (it follows the kinetic network), so `accelerator_read`
+# strips it and `active_of` reads it alone.
+accelerator_state() { # accelerator_state FACING ACCELERATE
+    echo "${ID}:hypertube_accelerator[accelerate=$2,facing=$1,open=false,powered=false,waterlogged=false]"
+}
+accelerator_read() { block_state "$1" "$2" "$3" | sed -E 's/,active=(true|false)//'; }
+active_of() { echo "$1" | tr ',' '\n' | sed -nE 's/^active=(true|false)\]?$/\1/p'; }
 # The runs' entrances: unlocked (the jar's automatic mode), dry, mouth open.
 ENTRANCE_EAST=$(entrance_state east false false false false)
 ENTRANCE_WEST=$(entrance_state west false false false false)
 ENTRANCE_NORTH=$(entrance_state north false false false false)
 # An entrance a player placed: the jar's default LOCKED=true (manual mode).
 ENTRANCE_EAST_PLACED=$(entrance_state east false true false false)
+ACCELERATOR_EAST=$(accelerator_state east true)
 
 # The End arena: floor y=100, blocks at y=101.
 X0=200
@@ -278,7 +294,7 @@ selftest_note() { # selftest_note EXPECTED
     # closing paren may not move to the end of the sentence.
     case "$SELFTEST" in
         1) echo "(selftest, must fail) expecting $1" ;;
-        2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17) echo "(selftest: must fail) expecting $1" ;;
+        2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18) echo "(selftest: must fail) expecting $1" ;;
     esac
 }
 on_error() { echo "FAIL: line $1: '$2' exited $?" >&2; ctl logs --lines 40 >&2 || true; }
@@ -1314,8 +1330,10 @@ echo "== M: both blocks drop themselves (the carried loot tables) =="
 LOOT_Z=-13
 LOOT_A=$((X0 + 14))
 LOOT_B=$((X0 + 16))
+LOOT_C=$((X0 + 18))
 end_cmd "setblock $LOOT_A $Y $LOOT_Z ${ID}:hypertube"
 end_cmd "setblock $LOOT_B $Y $LOOT_Z ${ENTRANCE_EAST}"
+end_cmd "setblock $LOOT_C $Y $LOOT_Z ${ACCELERATOR_EAST}"
 ctl wait 4 >/dev/null
 TUBE_LONE="${ID}:hypertube[connected=false,east_west=false,north_south=false,up_down=false]"
 [ "$(block_state "$LOOT_A" "$Y" "$LOOT_Z")" = "$TUBE_LONE" ] \
@@ -1349,9 +1367,20 @@ ctl wait 5 >/dev/null
 entrances_held=$(hold create_hypertube:hypertube_entrance 1 20)
 echo "  broke the entrance in survival: inventory holds $entrances_held entrance(s)"
 [ "$entrances_held" = 1 ] || fail "breaking an entrance dropped $entrances_held entrance(s), expected 1"
+end_cmd "tp @s $(python3 -c "print($LOOT_C + 0.5)") $Y $(python3 -c "print($LOOT_Z + 1.5)")"
+ctl wait 6 >/dev/null
+ctl break "$LOOT_C" "$Y" "$LOOT_Z" >/dev/null
+ctl wait 5 >/dev/null
+[ "$(block_state "$LOOT_C" "$Y" "$LOOT_Z")" = "minecraft:air" ] \
+    || fail "the loot accelerator was not broken (it reads '$(block_state "$LOOT_C" "$Y" "$LOOT_Z")')"
+end_cmd "tp @s $(python3 -c "print($LOOT_C + 0.5)") $Y $(python3 -c "print($LOOT_Z + 0.5)")"
+ctl wait 5 >/dev/null
+accelerators_held=$(hold create_hypertube:hypertube_accelerator 1 20)
+echo "  broke the accelerator in survival: inventory holds $accelerators_held accelerator(s)"
+[ "$accelerators_held" = 1 ] || fail "breaking an accelerator dropped $accelerators_held accelerator(s), expected 1"
 ctl command "gamemode creative @s" >/dev/null
 ctl wait 4 >/dev/null
-echo "  both loot tables dropped one of their own block"
+echo "  all three loot tables dropped one of their own block"
 
 echo "== J: control — a sneaking traveller is not pulled, standing one is =="
 build_run 8 "$RUN_TUBES"
@@ -2123,6 +2152,12 @@ AE_TUBES=8
 AE_FAR=$((X0 + 1 + AE_TUBES))
 AE_EXIT_X=$(python3 -c "print($AE_FAR + 0.5 + 1.5)")
 end_cmd "fill $((X0 - 6)) $Y $((AE_Z - 1)) $((X0 + 40)) $((Y + 3)) $((AE_Z + 1)) minecraft:air"
+# Old runs from earlier launches persist in the saved world, and an Enderman
+# that spawns on the arena floor can wander into one of their mouths and ride
+# it (run 51696668308 read the lane-0 20-tube exit 223.0,101.5,0.5 nine seconds
+# after this leg's kill). Clear the whole y=101 carry layer of the arena so
+# only this leg's entrance can pull anyone.
+end_cmd "fill $((X0 - 6)) $Y -25 $((X0 + 70)) $((Y + 3)) 20 minecraft:air"
 ctl wait 4 >/dev/null
 build_run $AE_Z $AE_TUBES
 # The readout's exit is the last finished ride in the process, whatever rode
@@ -2506,4 +2541,127 @@ echo "  readout: $AH_PRE -> $AH_READ"
 [ "$(field "$AH_READ" open)" = 0 ] || fail "an entrance is still open with no traveller near it ('$AH_READ')"
 echo "  the entrance opened while the traveller was near and closed when the mouth emptied"
 
-echo "PASS: an entrance pulled the traveller into a straight run of $RUN_TUBES tubes and carried them at the jar's 0.5 blocks a tick to 1.5 blocks past the far entrance, an L run with a corner followed the turn to 1.5 blocks past its far entrance while the same run without the corner stopped at the corner, an entrance facing air and a lone tube moved nobody, a solid wall stopped the run, a placed entrance and tube took the facing and axis their placement gives them; a villager was pulled from the same mouth cell and rode the same run to the same exit, while a dropped item and a wither in a mouth cell stayed put (the jar's LivingEntity rule and its default blacklist) and a player holding sneak was refused until the sneak was released; both carried recipes crafted in a crafting table (16 tubes, 1 entrance) with their ingredients consumed and a wrong pattern crafted nothing; and both blocks broke in survival dropped one of themselves, and under the entity-list config a whitelisted villager was pulled while an unlisted cow stayed at its mouth, while under the tag modes a tagged cow rode and an untagged zombie and a blacklisted villager stayed; and the suction particle census grew while a traveller stood in an entrance's mouth and stayed still with the mouth empty; and the suction sound looped while a traveller stood in the mouth and stopped when it emptied, and the travelling sound played while the ride was under way and stopped when it ended, and holding the escape key ended a ride while it changed nothing with no ride under way, the escape leaving the traveller with the look's momentum ($w_adv blocks up over the three ticks after it); speedMultiplier 1.0 rode at $RATE_MEASURED_1X a tick while 2.0 rode at $RATE_MEASURED_2X (the jar multiplies the kinetic speed before its curve: 0.5667, not 1.0), and the corner's curved tube was drawn by the renderer (its samples on the bezier) while the straight model alone drew none; and the entrance's extra states followed: a tube in its mouth set has_block_in_front, a redstone edge toggled locked (powered tracking it), water flowing in waterlogged it, and a locked entrance took a sneaking traveller while an unlocked one took a standing one; and a walker was stopped by a tube's solid collision while the same run ridden carried the traveller through at $AB_RATE a tick with the ride's exclusions set on both halves; and an entrance's own collision reached 7 px toward its mouth: a walker was stopped at its face (x=$acx), the readout matched the jar's box, and the same walk with the entrance removed passed it (x=$acx2); and a finished ride left the traveller with the jar's exit momentum: it reached the far mouth's exit and the next three ticks carried it $ae_adv blocks further; and a finished ride left a one-hit damage immunity: the drop from its far mouth was logged as a fall that took nothing ('$af_land') while the same drop with no ride hurt ('$af_control') and a drop after the window hurt again ('$af_after'), and a travelling player's break of a stone beside the run was refused (the stone stayed) while the same break after the ride took it, and an entrance's open state followed its nearby traveller: open=true while the pull ran and open=false after the mouth emptied ($AH_READ)"
+echo "== AI: kinetic power and the accelerator =="
+# The pin's `horizon:kinetic` rotation network: the accelerator is a consuming
+# cog on its `facing` axis. Unpowered, `active=false` and the ride keeps 0.5 a
+# tick; armed with a 64 rpm source on the same network, the accelerator reads
+# active=true, `/create_hypertube speed` reports ride=0.8500 (travel_speed(64)/2
+# = 0.35 added to 0.5), and the measured rate after it is 0.85.
+AI_Z=15
+AI_ACC=$((X0 + 8))
+end_cmd "fill $((X0 - 6)) $Y $((AI_Z - 1)) $((X0 + 40)) $Y $((AI_Z + 1)) minecraft:air"
+end_cmd "fill $((X0 - 6)) $((Y + 1)) $((AI_Z - 1)) $((X0 + 40)) $((Y + 3)) $((AI_Z + 1)) minecraft:air"
+ctl wait 4 >/dev/null
+end_cmd "setblock $X0 $Y $AI_Z ${ENTRANCE_EAST}"
+ctl wait 2 >/dev/null
+end_cmd "setblock $((X0 + 21)) $Y $AI_Z ${ENTRANCE_WEST}"
+ctl wait 2 >/dev/null
+end_cmd "fill $((X0 + 1)) $Y $AI_Z $((X0 + 20)) $Y $AI_Z ${TUBE_EW}"
+ctl wait 2 >/dev/null
+end_cmd "setblock $AI_ACC $Y $AI_Z ${ACCELERATOR_EAST}"
+ctl wait 6 >/dev/null
+AI_BEFORE=$(accelerator_read "$AI_ACC" "$Y" "$AI_Z")
+echo "  unpowered accelerator: $AI_BEFORE"
+[ "$AI_BEFORE" = "$ACCELERATOR_EAST" ] \
+    || fail "the accelerator did not place at $AI_ACC,$Y,$AI_Z (got '$AI_BEFORE')"
+[ "$(active_of "$(block_state "$AI_ACC" "$Y" "$AI_Z")")" = false ] \
+    || fail "an unpowered accelerator read active=true"
+# One ride's per-tick x rate from `MIN_X` onwards, sampled six times a tick in
+# one ctl process: the distinct x values are whole-tick multiples of the speed.
+ai_rate() { # ai_rate Z MIN_X
+    local z=$1 min_x=$2 i x y zpos t out="$SCRATCH/ai-rate-$2.tsv"
+    stand_behind "$X0" "$z"
+    x=""
+    for i in $(seq 1 80); do
+        read -r x y zpos t < <(sample)
+        if python3 -c "import sys; sys.exit(0 if $x > $min_x else 1)"; then break; fi
+        ctl wait 1 >/dev/null
+    done
+    python3 -c "import sys; sys.exit(0 if $x > $min_x else 1)" \
+        || fail "the ride never reached x>$min_x in lane $z (x=$x)"
+    {
+        for i in $(seq 1 10); do
+            printf 'state\nstate\nstate\nstate\nstate\nstate\nwait 1\n'
+        done
+    } | "$CTL" --socket "$SOCK" script 2>/dev/null \
+        | jq -r 'select(.player.position != null) | .player.position[0]' > "$out"
+    python3 - "$out" <<'PY'
+import sys
+
+values = []
+for line in open(sys.argv[1]):
+    x = float(line)
+    if not values or x != values[-1]:
+        values.append(x)
+steps = [round(b - a, 4) for a, b in zip(values, values[1:]) if b > a]
+main = []
+for step in steps:
+    if step < 0.2:
+        break
+    main.append(step)
+if len(main) < 3:
+    print(f"  per-tick steps: {steps} (main phase {len(main)})", file=sys.stderr)
+    sys.exit(1)
+best, most = min(main), 0
+for candidate in sorted(set(main)):
+    near = sum(1 for s in main if abs(s / candidate - round(s / candidate)) < 0.05)
+    if near > most or (near == most and candidate > best):
+        best, most = candidate, near
+print(f"  per-tick steps: {steps} (main phase {len(main)})", file=sys.stderr)
+print(round(best, 4))
+PY
+} || fail "fewer than three per-tick steps past x=$min_x in lane $z"
+ctl wait 45 >/dev/null # the previous ride's re-entry guard
+# Control: unpowered, the accelerator does nothing.
+AI_OFF=$(ai_rate "$AI_Z" $((X0 + 2)))
+AI_OFF_READ=$(speed_readout "$SPEED_N")
+SPEED_N=$(n_of "$AI_OFF_READ")
+echo "  unpowered: rate=$AI_OFF $AI_OFF_READ"
+python3 -c "import sys; sys.exit(0 if abs($AI_OFF - 0.5) <= 0.03 else 1)" \
+    || fail "leg AI: an unpowered accelerator rode at $AI_OFF a tick, expected 0.5"
+python3 -c "import sys; sys.exit(0 if abs(float('$(decimal_of "$AI_OFF_READ" ride)') - 0.5) <= 1e-3 else 1)" \
+    || fail "leg AI: the unpowered readout did not name ride=0.5000 ('$AI_OFF_READ')"
+[ "$(active_of "$(block_state "$AI_ACC" "$Y" "$AI_Z")")" = false ] \
+    || fail "leg AI: the unpowered accelerator read active=true after the ride"
+ctl wait 45 >/dev/null
+# Arm a 64 rpm generator on `minecraft:redstone_block` above the accelerator:
+# the pin's `kinetic_graph_at` walks the `horizon:kinetic` capability from the
+# source shaft (Up) to the accelerator's cog (East) and resolves its speed.
+end_cmd "setblock $AI_ACC $((Y + 1)) $AI_Z minecraft:redstone_block"
+ctl wait 4 >/dev/null
+ctl chat "/create_hypertube kinetic $AI_ACC $((Y + 1)) $AI_Z 64" >/dev/null
+AI_KIN=""
+for _ in $(seq 1 60); do
+    ctl wait 1 >/dev/null
+    AI_KIN=$(ctl messages 8 | jq -r '.chat[]' | grep -oE 'create_hypertube n=[0-9]+ kinetic=.*' | tail -n1 || true)
+    [ -n "$AI_KIN" ] && break
+done
+echo "  kinetic source: $AI_KIN"
+python3 -c "import sys; sys.exit(0 if '$AI_KIN' != '' and abs(float('$(decimal_of "$AI_KIN" kinetic)') - 64.0) <= 0.2 else 1)" \
+    || fail "leg AI: the pin's kinetic network did not resolve 64.0 at the source ('$AI_KIN')"
+AI_ON=$(ai_rate "$AI_Z" $((AI_ACC + 1)))
+AI_ON_READ=$(speed_readout "$SPEED_N")
+SPEED_N=$(n_of "$AI_ON_READ")
+AI_ACTIVE=$(active_of "$(block_state "$AI_ACC" "$Y" "$AI_Z")")
+echo "  powered: rate=$AI_ON $AI_ON_READ active=$AI_ACTIVE"
+python3 - "$AI_ON_READ" "$AI_ON" "$SELFTEST" <<'PY' \
+    || fail "leg AI: the powered accelerator did not change the ride to 0.85 ('$AI_ON_READ', rate=$AI_ON, active=$AI_ACTIVE)"
+import re, sys
+line, rate, selftest = sys.argv[1], float(sys.argv[2]), sys.argv[3]
+ride = float(re.search(r"ride=([-0-9.]+)", line).group(1))
+kinetic = float(re.search(r"kinetic=([-0-9.]+)", line).group(1))
+accel = int(re.search(r"accel=([0-9]+)", line).group(1))
+expect = 0.5 if selftest == "18" else 0.85
+if selftest == "18":
+    print("(selftest: must fail) expecting the powered accelerator to leave the ride at 0.5")
+if abs(rate - expect) > 0.03 or abs(ride - expect) > 1e-3 or abs(abs(kinetic) - 64.0) > 0.2 or accel < 1:
+    sys.exit(1)
+PY
+[ "$AI_ACTIVE" = true ] \
+    || fail "leg AI: the powered accelerator's active state stayed false"
+ctl screenshot "$SHOT_DIR/create_hypertube-accelerator.png" >/dev/null
+[ -s "$SHOT_DIR/create_hypertube-accelerator.png" ] \
+    || fail "the accelerator screenshot was not written"
+echo "  the accelerator joined the kinetic network and sped the rider from 0.5 to $AI_ON"
+
+echo "PASS: an entrance pulled the traveller into a straight run of $RUN_TUBES tubes and carried them at the jar's 0.5 blocks a tick to 1.5 blocks past the far entrance, an L run with a corner followed the turn to 1.5 blocks past its far entrance while the same run without the corner stopped at the corner, an entrance facing air and a lone tube moved nobody, a solid wall stopped the run, a placed entrance and tube took the facing and axis their placement gives them; a villager was pulled from the same mouth cell and rode the same run to the same exit, while a dropped item and a wither in a mouth cell stayed put (the jar's LivingEntity rule and its default blacklist) and a player holding sneak was refused until the sneak was released; both carried recipes crafted in a crafting table (16 tubes, 1 entrance) with their ingredients consumed and a wrong pattern crafted nothing; and both blocks broke in survival dropped one of themselves, and under the entity-list config a whitelisted villager was pulled while an unlisted cow stayed at its mouth, while under the tag modes a tagged cow rode and an untagged zombie and a blacklisted villager stayed; and the suction particle census grew while a traveller stood in an entrance's mouth and stayed still with the mouth empty; and the suction sound looped while a traveller stood in the mouth and stopped when it emptied, and the travelling sound played while the ride was under way and stopped when it ended, and holding the escape key ended a ride while it changed nothing with no ride under way, the escape leaving the traveller with the look's momentum ($w_adv blocks up over the three ticks after it); speedMultiplier 1.0 rode at $RATE_MEASURED_1X a tick while 2.0 rode at $RATE_MEASURED_2X (the jar multiplies the kinetic speed before its curve: 0.5667, not 1.0), and the corner's curved tube was drawn by the renderer (its samples on the bezier) while the straight model alone drew none; and the entrance's extra states followed: a tube in its mouth set has_block_in_front, a redstone edge toggled locked (powered tracking it), water flowing in waterlogged it, and a locked entrance took a sneaking traveller while an unlocked one took a standing one; and a walker was stopped by a tube's solid collision while the same run ridden carried the traveller through at $AB_RATE a tick with the ride's exclusions set on both halves; and an entrance's own collision reached 7 px toward its mouth: a walker was stopped at its face (x=$acx), the readout matched the jar's box, and the same walk with the entrance removed passed it (x=$acx2); and a finished ride left the traveller with the jar's exit momentum: it reached the far mouth's exit and the next three ticks carried it $ae_adv blocks further; and a finished ride left a one-hit damage immunity: the drop from its far mouth was logged as a fall that took nothing ('$af_land') while the same drop with no ride hurt ('$af_control') and a drop after the window hurt again ('$af_after'), and a travelling player's break of a stone beside the run was refused (the stone stayed) while the same break after the ride took it, and an entrance's open state followed its nearby traveller: open=true while the pull ran and open=false after the mouth emptied ($AH_READ); and the kinetic accelerator was inert when unpowered (active=false, $AI_OFF a tick) and sped the same ride to $AI_ON a tick with ride=0.8500 on the pin's 64 rpm network (active=true)"

@@ -1,6 +1,9 @@
 {
   "block.create_hypertube.hypertube": "Hypertube Block",
   "block.create_hypertube.hypertube_entrance": "Hypertube Entrance Block",
+  "block.create_hypertube.hypertube_accelerator": "Hypertube Accelerator Block",
+  "block.hypertube.hyper_accelerator.accelerate_mode": "Accelerate Mode",
+  "block.hypertube.hyper_accelerator.brake_mode": "Brake Mode",
   "itemGroup.create_hypertube": "Create: Hypertube",
   "subtitles.create_hypertube.suction": "Hypertube Suction",
   "subtitles.create_hypertube.traveling": "Hypertube Airflow",
